@@ -20,18 +20,32 @@
       </div>
     </div>
     <div class="header-right">
-      <!-- Language switcher, first in the group so it is easy to find. app.js sets the
-           label to the language you can switch TO. -->
       <button id="langToggle" class="lang-btn" type="button"
               data-i18n-title="lang.title" title="Switch to English">EN</button>
+
       <label class="field inline">
         <span class="label" data-i18n="label.plan">電價方案</span>
         <select id="plan"></select>
       </label>
+
       <label class="field inline">
         <span class="label" data-i18n="label.month">月份</span>
         <select id="month"></select>
       </label>
+
+      <!-- Special tariff selector -->
+      <label class="field inline">
+        <span class="label" data-i18n="label.season">特殊電價</span>
+        <select id="season">
+          <option value="" selected data-i18n="season.auto">自動（依月份）</option>
+          <option value="summer" data-i18n="season.summer">夏月</option>
+          <option value="non_summer" data-i18n="season.nonSummer">非夏月</option>
+          <option value="christmas" data-i18n="season.christmas">聖誕節</option>
+          <option value="new_year" data-i18n="season.newYear">元旦</option>
+          <option value="lunar_new_year" data-i18n="season.lunarNewYear">農曆新年</option>
+        </select>
+      </label>
+
       <span id="conn" class="pill" data-i18n-title="conn.title" title="後端連線狀態"
             data-i18n="conn.checking">連線中…</span>
     </div>
@@ -46,8 +60,7 @@
       <p class="muted small" data-i18n="drawer.hint">點選即可加入，數字來自後端參考資料。</p>
       <div id="presets" class="preset-list"></div>
       <button id="customToggle" class="ghost-btn" data-i18n="drawer.custom">＋ 自訂家電</button>
-      <!-- novalidate: the browser's native "請輸入有效的值" tooltip is replaced by
-           messages from app.js that name the field and say what to type. -->
+
       <form id="customForm" class="custom-form" novalidate hidden>
         <input id="cName" data-i18n-ph="form.name" placeholder="名稱（例如 除濕機）" maxlength="80" />
         <div class="row2">
@@ -136,9 +149,9 @@
         <h2 data-i18n="recs.title">節電建議</h2>
         <p id="saving" class="muted small"></p>
         <ul id="recs" class="recs"></ul>
-    <h3 data-i18n="products.title">值得換的產品</h3>
-    <p id="product-note" class="muted small"></p>
-    <ul id="products" class="recs"></ul>
+        <h3 data-i18n="products.title">值得換的產品</h3>
+        <p id="product-note" class="muted small"></p>
+        <ul id="products" class="recs"></ul>
       </div>
 
       <details class="card notes">
