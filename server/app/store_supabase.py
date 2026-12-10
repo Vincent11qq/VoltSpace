@@ -262,7 +262,9 @@ class SupabaseStore:
             out["power_factor"] = None
 
         # Numbers arrive as strings from numeric/decimal columns.
-        for field in ("power_watts", "hours_per_day", "voltage", "power_factor"):
+        for field in ("power_watts", "hours_per_day", "voltage", "power_factor", "extra_hours"):
+            if field == "extra_hours" and out.get(field) is None:
+                out[field] = 0.0
             if out.get(field) is not None:
                 out[field] = float(out[field])
         for field in ("days_per_month", "quantity"):
@@ -286,6 +288,11 @@ class SupabaseStore:
                 continue
             if field == "power_watts" and self.layout() == "legacy":
                 payload[column] = int(round(float(value)))
+                continue
+            if field == "overrides":
+                # normalise_appliance hands back JSON text; jsonb wants the list itself.
+                import json as _json
+                payload[column] = _json.loads(value) if isinstance(value, str) else (value or [])
                 continue
             payload[column] = value
 

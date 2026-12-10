@@ -23,6 +23,7 @@ Design notes
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -40,6 +41,8 @@ APPLIANCE_FIELDS = (
     "quantity",
     "voltage",
     "power_factor",
+    "extra_hours",
+    "overrides",
 )
 
 # Applied when the caller omits a field. These mirror ``ApplianceIn``'s defaults so a
@@ -50,10 +53,14 @@ FIELD_DEFAULTS: dict[str, Any] = {
     "power_factor": None,
     "days_per_month": 30,
     "quantity": 1,
+    "extra_hours": 0.0,
+    "overrides": [],
 }
 
 _INTEGER_FIELDS = frozenset({"days_per_month", "quantity"})
-_FLOAT_FIELDS = frozenset({"power_watts", "hours_per_day", "voltage", "power_factor"})
+_FLOAT_FIELDS = frozenset({"power_watts", "hours_per_day", "voltage", "power_factor", "extra_hours"})
+# Stored as JSON text: SQLite has no array type, and the shape is a short list.
+_JSON_FIELDS = frozenset({"overrides"})
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS appliances (
@@ -66,6 +73,8 @@ CREATE TABLE IF NOT EXISTS appliances (
     quantity      INTEGER NOT NULL DEFAULT 1,
     voltage       REAL,
     power_factor  REAL,
+    extra_hours   REAL    NOT NULL DEFAULT 0,
+    overrides     TEXT    NOT NULL DEFAULT '[]',
     created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -106,6 +115,17 @@ def _coerce_field(field: str, value: Any) -> Any:
             return float(value)
         except (TypeError, ValueError) as exc:
             raise StoreError(f"{field} must be a number, got {value!r}") from exc
+    if field in _JSON_FIELDS:
+        # Accept the API shape (list of {date, hours}) and store it as JSON text.
+        entries = value if isinstance(value, (list, tuple)) else []
+        cleaned = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                cleaned.append({"date": str(entry.get("date")), "hours": float(entry.get("hours") or 0)})
+            elif hasattr(entry, "model_dump"):
+                dumped = entry.model_dump()
+                cleaned.append({"date": str(dumped.get("date")), "hours": float(dumped.get("hours") or 0)})
+        return json.dumps(cleaned, ensure_ascii=False)
     return value
 
 
@@ -156,6 +176,7 @@ class ApplianceStore:
         try:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(_SCHEMA)
+            _migrate(connection)
             yield connection
             connection.commit()
         except sqlite3.Error as exc:
@@ -247,6 +268,25 @@ class ApplianceStore:
             connection.execute("DELETE FROM appliances")
 
 
+_MIGRATIONS = {
+    "extra_hours": "ALTER TABLE appliances ADD COLUMN extra_hours REAL NOT NULL DEFAULT 0",
+    "overrides": "ALTER TABLE appliances ADD COLUMN overrides TEXT NOT NULL DEFAULT '[]'",
+}
+
+
+def _migrate(connection: sqlite3.Connection) -> None:
+    """Add columns that an older database is missing.
+
+    Adding a feature must not force anyone to delete their data: the store keeps working and
+    the new fields simply start at their defaults.
+    """
+
+    existing = {row["name"] for row in connection.execute("PRAGMA table_info(appliances)")}
+    for column, statement in _MIGRATIONS.items():
+        if column not in existing:
+            connection.execute(statement)
+
+
 def to_api_appliance(row: dict[str, Any]) -> dict[str, Any]:
     """Map a stored row onto the calculation API's ``ApplianceIn`` shape."""
 
@@ -260,4 +300,20 @@ def to_api_appliance(row: dict[str, Any]) -> dict[str, Any]:
         "quantity": row["quantity"],
         "voltage": row.get("voltage"),
         "power_factor": row.get("power_factor"),
+        "extra_hours": row.get("extra_hours") or 0.0,
+        "overrides": _decode_overrides(row.get("overrides")),
     }
+
+
+def _decode_overrides(value: Any) -> list[dict[str, Any]]:
+    """Stored JSON text -> the API's list shape (empty list on anything unexpected)."""
+
+    if not value:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [dict(entry) for entry in value if isinstance(entry, dict)]
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    return [dict(entry) for entry in parsed if isinstance(entry, dict)] if isinstance(parsed, list) else []

@@ -371,7 +371,9 @@ async def calculate_cost_endpoint(
     computed_total: float | None = None
     if payload.appliances:
         consumption = calculate_consumption(
-            [item.model_dump() for item in payload.appliances]
+            [item.model_dump() for item in payload.appliances],
+            month=payload.month,
+            year=getattr(payload, "year", None),
         )
         computed_total = float(consumption["total_monthly_kwh"])
         consumption_kwh = computed_total
@@ -830,7 +832,10 @@ async def household_dashboard(request: Request, payload: DashboardRequest) -> Da
         "peak_share": payload.peak_share,
     }
 
-    consumption = calculate_consumption(appliances)
+    # Exceptions belong to a date, so scope them to the month being reported.
+    consumption = calculate_consumption(
+        appliances, month=payload.month, year=getattr(payload, "year", None)
+    )
     # Even an empty household must render: bill 0 kWh and show the applicable rate.
     bill = calculate_bill(float(consumption["total_monthly_kwh"]), **tariff_options)
 

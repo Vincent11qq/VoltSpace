@@ -296,13 +296,23 @@ def default_state():
 
 def to_api(a):
     """UI appliance -> ApplianceIn (no icon / on: those are local only)."""
-    return {
+    payload = {
         "name": a["name"],
         "power_watts": a["watts"],
         "hours_per_day": a["hours"],
         "days_per_month": a["days"],
         "quantity": 1,
     }
+    # Baseline plus exceptions: a month where the AC ran all weekend is not the same as
+    # one where it ran its usual hours every day.
+    if a.get("extra_hours"):
+        payload["extra_hours"] = float(a["extra_hours"])
+    if a.get("overrides"):
+        payload["overrides"] = [
+            {"date": entry["date"], "hours": float(entry["hours"])}
+            for entry in a["overrides"]
+        ]
+    return payload
 
 
 class Store:
@@ -437,6 +447,8 @@ class Store:
                 "hours": row["hours_per_day"],
                 "days": row["days_per_month"],
                 "on": self.prefs.get(str(row["name"]).lower(), {}).get("on", True),
+                "extra_hours": row.get("extra_hours") or 0.0,
+                "overrides": row.get("overrides") or [],
                 "kwh": 0.0,
             }
             for row in saved["appliances"]
@@ -905,6 +917,61 @@ def form_screen(app, p):
     msg = txt("", 15, RED, True)
     icon_key = {"v": edit["icon"] if edit else "custom"}
 
+    # --- baseline plus exceptions ---------------------------------------------
+    # Most months look like the baseline; a few days do not. Recording just the exceptions
+    # keeps the form short while letting the bill reflect "the AC ran all weekend".
+    extra_tf = field(
+        "Extra hours this month (optional)",
+        f"{edit.get('extra_hours'):g}" if edit and edit.get("extra_hours") else "",
+        number=True,
+    )
+    overrides = [dict(entry) for entry in (edit.get("overrides") or [])] if edit else []
+    override_list = ft.Column(spacing=6)
+    date_tf = field("Exception date (YYYY-MM-DD)", "", width=190)
+    day_hours_tf = field("Hours that day", "", number=True, width=110)
+
+    def render_overrides():
+        override_list.controls.clear()
+        if not overrides:
+            override_list.controls.append(txt("No exception days.", 13, "#888888", True))
+            return
+        for index, entry in enumerate(overrides):
+            override_list.controls.append(
+                ft.Row(
+                    [
+                        txt(f"{entry['date']}  ·  {float(entry['hours']):g} h", 14, WHITE, True),
+                        ft.Container(
+                            ft.Icon(ICONS.CLOSE, color=WHITE, size=18),
+                            width=32, height=32, border_radius=16, bgcolor=RED,
+                            alignment=center(), ink=True,
+                            on_click=lambda e, i=index: drop_override(i),
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                )
+            )
+
+    def drop_override(index):
+        if 0 <= index < len(overrides):
+            overrides.pop(index)
+        render_overrides()
+        app.page.update()
+
+    def add_override(e):
+        date_text = (date_tf.value or "").strip()
+        hours = parse_num(day_hours_tf.value, 0, 24)
+        if len(date_text) != 10 or date_text[4] != "-" or date_text[7] != "-":
+            return set_msg("Date must look like 2026-12-05.")
+        if hours is None:
+            return set_msg("Hours that day must be 0 - 24.")
+        overrides[:] = [o for o in overrides if o["date"] != date_text]
+        overrides.append({"date": date_text, "hours": hours})
+        date_tf.value, day_hours_tf.value = "", ""
+        render_overrides()
+        set_msg("")
+
+    render_overrides()
+
     def set_msg(t):
         msg.value = t
         app.page.update()
@@ -927,7 +994,15 @@ def form_screen(app, p):
             return set_msg("Hours per day must be 0 - 24.")
         if d is None:
             return set_msg("Days per month must be 1 - 31.")
-        row = {"name": name, "power_watts": w, "hours_per_day": h, "days_per_month": d}
+        extra = parse_num(extra_tf.value or "0", 0, 744) or 0.0
+        row = {
+            "name": name,
+            "power_watts": w,
+            "hours_per_day": h,
+            "days_per_month": d,
+            "extra_hours": extra,
+            "overrides": overrides,
+        }
         try:
             if edit:
                 request(f"/household/appliances/{edit['id']}", method="PUT", payload=row)
@@ -960,6 +1035,12 @@ def form_screen(app, p):
         name_tf, watts_tf, hours_tf, days_tf,
         ft.Row([txt("Used at the same time", 18, WHITE, True), on_sw],
                alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+        txt("Days that broke the habit", 18, WHITE, True),
+        txt("Leave empty if every day is the same.", 13, "#BBBBBB", True),
+        override_list,
+        ft.Row([date_tf, day_hours_tf], spacing=8),
+        button("Add exception day", add_override, bg=CARD, fg=WHITE, height=44),
+        extra_tf,
         msg,
         button("Save", save),
     ]

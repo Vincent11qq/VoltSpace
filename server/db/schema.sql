@@ -69,6 +69,11 @@ create table if not exists public.appliances (
     voltage        double precision,
     power_factor   double precision,
 
+    -- Baseline plus exceptions: a month where the AC ran all weekend is not the same as
+    -- one where it ran the usual hours every day.
+    extra_hours    double precision not null default 0,
+    overrides      jsonb not null default '[]'::jsonb,
+
     household_id   uuid,
 
     created_at     timestamptz default now(),

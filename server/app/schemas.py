@@ -10,6 +10,7 @@ Two layers of validation are used on purpose:
 
 from __future__ import annotations
 
+import json
 from enum import Enum
 from typing import Annotated, Any, Literal
 
@@ -63,6 +64,25 @@ Voltage = Annotated[
     float,
     Field(gt=0, le=1000, description="使用電壓（V）。台灣家用常見 110V 與 220V。", examples=[110]),
 ]
+
+
+class DayOverride(BaseModel):
+    """One date that did not follow the usual habit (e.g. the AC ran all weekend)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: str = Field(
+        max_length=10,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        description="日期（YYYY-MM-DD）。",
+        examples=["2026-12-05"],
+    )
+    hours: float = Field(
+        ge=0,
+        le=24,
+        description="那一天實際使用的時數（會取代該日的每日時數）。",
+        examples=[12],
+    )
 
 
 class ApplianceIn(BaseModel):
@@ -128,6 +148,18 @@ class ApplianceIn(BaseModel):
         if self.hours_per_day * self.days_per_month > 24 * 31:
             raise ValueError("hours_per_day * days_per_month 超過一個月的總時數")
         return self
+
+    extra_hours: float = Field(
+        default=0.0,
+        ge=0,
+        le=744,
+        description="這個月額外多開的時數（沒有指定日期時的快速輸入）。",
+        examples=[20],
+    )
+    overrides: list[DayOverride] = Field(
+        default_factory=list,
+        description="例外日清單：某一天實際使用的時數會取代每日時數。",
+    )
 
 
 class TariffOptions(BaseModel):
@@ -208,6 +240,11 @@ class ApplianceConsumptionOut(BaseModel):
     quantity: int
     daily_kwh: float
     monthly_kwh: float
+    monthly_hours: float = Field(
+        default=0.0, description="本月實際總時數（基準 + 例外日 + 額外時數）。"
+    )
+    extra_hours: float = Field(default=0.0, description="本月額外多開的時數。")
+    override_days: int = Field(default=0, description="例外日天數。")
     share_of_total_percent: float | None = None
     replacement_label: str | None = Field(
         default=None, description="模擬情境中取代此家電的機種名稱（僅 /simulate 會回填）。"
@@ -655,6 +692,21 @@ class HealthResponse(BaseModel):
 # --- Saved-household endpoints -----------------------------------------------
 
 
+def _day_overrides(value: Any) -> list["DayOverride"]:
+    """Accept the API's list shape or the SQLite text column (a JSON string)."""
+
+    if not value:
+        return []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if not isinstance(value, list):
+        return []
+    return [DayOverride(**entry) for entry in value if isinstance(entry, dict)]
+
+
 class SavedAppliance(BaseModel):
     """One persisted appliance, as returned by the store endpoints."""
 
@@ -667,6 +719,8 @@ class SavedAppliance(BaseModel):
     quantity: int = 1
     voltage: float | None = None
     power_factor: float | None = None
+    extra_hours: float = 0.0
+    overrides: list[DayOverride] = Field(default_factory=list)
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> "SavedAppliance":
@@ -680,6 +734,8 @@ class SavedAppliance(BaseModel):
             quantity=int(row["quantity"]),
             voltage=row.get("voltage"),
             power_factor=row.get("power_factor"),
+            extra_hours=float(row.get("extra_hours") or 0.0),
+            overrides=_day_overrides(row.get("overrides")),
         )
 
 
