@@ -769,6 +769,8 @@ class ApplianceUpdateRequest(BaseModel):
     quantity: Quantity | None = None
     voltage: Voltage | None = None
     power_factor: float | None = Field(default=None, ge=0.1, le=1.0)
+    extra_hours: float | None = Field(default=None, ge=0, le=744)
+    overrides: list[DayOverride] | None = None
 
     @model_validator(mode="after")
     def _at_least_one_field(self) -> "ApplianceUpdateRequest":
@@ -783,6 +785,8 @@ class ApplianceUpdateRequest(BaseModel):
                 self.quantity,
                 self.voltage,
                 self.power_factor,
+                self.extra_hours,
+                self.overrides,
             )
         ):
             raise ValueError("provide at least one field to update")
