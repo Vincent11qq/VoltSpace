@@ -26,6 +26,7 @@ const state = {
   margin: 0.8,
   planId: null,
   month: null,
+  season: null,
   busy: false,
   lastSummary: null,
 };
@@ -57,6 +58,13 @@ const I18N = {
     "brand.tagline": "租屋用電估算與迴路安全檢查",
     "label.plan": "電價方案",
     "label.month": "月份",
+    "label.season": "特殊電價",
+    "season.auto": "自動（依月份）",
+    "season.summer": "夏月",
+    "season.nonSummer": "非夏月",
+    "season.christmas": "聖誕節",
+    "season.newYear": "元旦",
+    "season.lunarNewYear": "農曆新年",
     "conn.checking": "連線中…",
     "conn.ok": "後端 v{v}",
     "conn.bad": "後端未連線",
@@ -150,6 +158,13 @@ const I18N = {
     "brand.tagline": "Electricity estimates and circuit safety for rented rooms",
     "label.plan": "Tariff plan",
     "label.month": "Month",
+    "label.season": "Special tariff",
+    "season.auto": "Auto (based on month)",
+    "season.summer": "Summer",
+    "season.nonSummer": "Non-Summer",
+    "season.christmas": "Christmas",
+    "season.newYear": "New Year",
+    "season.lunarNewYear": "Lunar New Year",
     "conn.checking": "Connecting…",
     "conn.ok": "Backend v{v}",
     "conn.bad": "Backend offline",
@@ -732,6 +747,7 @@ async function refresh() {
     };
     if (state.planId) body.plan_id = state.planId;
     if (state.month) body.month = state.month;
+    if (state.season) body.season = state.season;
 
     const data = await api("/household/dashboard", { method: "POST", body });
     state.lastSummary = data.summary;
@@ -1015,6 +1031,10 @@ function bindEvents() {
   });
   $("month").addEventListener("change", (event) => {
     state.month = event.target.value ? Number(event.target.value) : null;
+    refresh();
+  });
+  $("season").addEventListener("change", (event) => {
+    state.season = event.target.value || null;
     refresh();
   });
   $("circuit").addEventListener("change", (event) => {
