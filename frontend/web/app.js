@@ -790,6 +790,8 @@ function toPayload(item) {
     days_per_month: Number(item.days_per_month ?? 30),
     quantity: Number(item.quantity ?? 1),
     voltage: item.voltage === null || item.voltage === undefined ? null : Number(item.voltage),
+    extra_hours: Number(item.extra_hours || 0),
+    overrides: item.overrides || [],
   };
 }
 
@@ -805,11 +807,18 @@ async function saveAll() {
       days_per_month: row.days_per_month,
       quantity: row.quantity,
       voltage: row.voltage,
+      extra_hours: row.extra_hours || 0,
+      overrides: row.overrides || [],
       savedId: row.id,
     }));
     state.savedIds = new Set(listing.appliances.map((row) => row.id));
     toast(t("toast.saved", { n: listing.count }));
-    await loadSaved();
+    // The PUT response already contains the household (same shape as GET), so skip the
+    // extra round trip and recalculate straight from it.
+    $("saveNote").textContent = listing.count
+      ? t("saved.count", { n: listing.count, kwh: fmt(listing.total_monthly_kwh) })
+      : t("saved.empty");
+    refresh();
   } catch (error) {
     toast(t("toast.saveFailed", { msg: error.message }), true);
   }

@@ -743,10 +743,30 @@ def _store(request: Request) -> ApplianceStore:
     household = account.get("household_id")
     if not household:
         return base
+    cache = getattr(request.app.state, "store_cache", None)
+    if cache is None:
+        cache = {}
+        request.app.state.store_cache = cache
+    if household in cache:
+        return cache[household]
     try:
-        return storage_create_store(household_id=household)
+        scoped = storage_create_store(household_id=household)
     except StoreError:
-        return ApplianceStore(household_id=household)
+        scoped = ApplianceStore(household_id=household)
+    cache[household] = scoped
+    return scoped
+
+
+def _clear_store_cache(app_state) -> None:
+    """Drop cached stores (tests switch databases between cases)."""
+
+    cache = getattr(app_state, "store_cache", None)
+    if cache:
+        for store in cache.values():
+            close = getattr(store, "close", None)
+            if close:
+                close()
+        app_state.store_cache = {}
 
 
 # --- Accounts ----------------------------------------------------------------

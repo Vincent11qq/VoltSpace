@@ -220,11 +220,21 @@ class SupabaseAccountStore:
             headers["Prefer"] = prefer
         return headers
 
+    def _client(self):
+        import httpx
+
+        client = getattr(self, "_http", None)
+        if client is None:
+            client = httpx.Client(timeout=6.0)
+            self._http = client
+        return client
+
     def _request(self, method: str, *, params=None, body=None) -> Any:
         import httpx
 
         try:
-            with httpx.Client(timeout=6.0) as client:
+            if True:
+                client = self._client()
                 response = client.request(
                     method,
                     f"{self.base}/accounts",

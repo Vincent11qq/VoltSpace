@@ -128,6 +128,28 @@ class SupabaseStore:
             return scope
         return [("id", "gte.0")]
 
+    def _client(self) -> httpx.Client:
+        """One keep-alive client per store, instead of a TLS handshake per call.
+
+        A save is several PostgREST calls (delete + insert + read-back); opening a fresh
+        client for each one dominated the round-trip time on Render.
+        """
+
+        client = getattr(self, "_http", None)
+        if client is None:
+            client = httpx.Client(timeout=self.timeout, transport=self._transport)
+            self._http = client
+        return client
+
+    def close(self) -> None:
+        client = getattr(self, "_http", None)
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+            self._http = None
+
     def _request(
         self,
         method: str,
@@ -143,14 +165,14 @@ class SupabaseStore:
             headers["Content-Type"] = "application/json"
 
         try:
-            with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
-                response = client.request(
-                    method,
-                    self._endpoint(),
-                    params=list(params or []),
-                    json=body,
-                    headers=headers,
-                )
+            client = self._client()
+            response = client.request(
+                method,
+                self._endpoint(),
+                params=list(params or []),
+                json=body,
+                headers=headers,
+            )
         except httpx.HTTPError as exc:
             raise StoreError(
                 f"cannot reach Supabase at {self.url}: {exc}. "
@@ -212,11 +234,23 @@ class SupabaseStore:
         return f"Supabase error{detail}: {message}" + (f" — hint: {hint}" if hint else "")
 
     # --- layout detection --------------------------------------------------
+    # keyed by (url, table): the layout depends only on the database schema, not the
+    # household, so every new store instance does not need to probe again.
+    _LAYOUT_CACHE: dict[tuple[str, str], str] = {}
+
     def layout(self) -> str:
         """'current' or 'legacy'. Detected once, by probing the columns."""
 
         if self._layout:
             return self._layout
+        # Tests swap a MockTransport per case on the same (url, table); caching there would
+        # leak one case's layout into the next. Production connections cache normally.
+        use_cache = self._transport is None
+        if use_cache:
+            cached = SupabaseStore._LAYOUT_CACHE.get((self.url, self.table))
+            if cached:
+                self._layout = cached
+                return cached
 
         errors: list[str] = []
         for name, columns in _PROBES.items():
@@ -226,6 +260,8 @@ class SupabaseStore:
                 errors.append(f"{name}: {exc}")
                 continue
             self._layout = name
+            if self._transport is None:
+                SupabaseStore._LAYOUT_CACHE[(self.url, self.table)] = name
             return name
 
         raise StoreError(
