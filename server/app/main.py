@@ -81,6 +81,14 @@ from .services.recommendations import (
 )
 from .services.simulation import SimulationError, simulate
 from .store import ApplianceStore, StoreError, to_api_appliance
+from .accounts import (
+    AuthError,
+    create_account_store,
+    login as account_login,
+    public_account,
+    read_token,
+    register as account_register,
+)
 from .storage import create_store as storage_create_store
 from .storage import describe as storage_describe
 
@@ -101,6 +109,11 @@ async def lifespan(app: FastAPI):
     app.state.data_summary = summary
 
     store = storage_create_store()
+    try:
+        app.state.account_store = create_account_store()
+    except Exception as exc:  # pragma: no cover - only when the host DB is broken
+        print(f"[voltspace] account store unavailable: {exc}")
+        app.state.account_store = None
     try:
         # Touch the store once so a permissions problem surfaces at boot, not on the
         # first save. ``count`` is the cheapest read that proves it is readable.
@@ -683,11 +696,100 @@ async def simulate_endpoint(
 # --- Saved household (persistence) -------------------------------------------
 
 
-def _store(request: Request) -> ApplianceStore:
-    store = getattr(request.app.state, "store", None)
-    if store is None:  # pragma: no cover - only if lifespan did not run
-        raise RuntimeError("the appliance store is not initialised")
+def _account_store(request: Request):
+    store = getattr(request.app.state, "account_store", None)
+    if store is None:
+        raise AuthError("Accounts are not available on this server.", code="auth_unavailable")
     return store
+
+
+def current_account(request: Request) -> dict[str, Any] | None:
+    """The logged-in account, or ``None`` for the anonymous household."""
+
+    header = request.headers.get("Authorization") or ""
+    if not header.startswith("Bearer "):
+        return None
+    token = header[7:].strip()
+    account_id = read_token(token)
+    if account_id is None:
+        return None
+    try:
+        store = _account_store(request)
+    except AuthError:
+        return None
+    try:
+        return store.get(account_id)
+    except Exception:
+        return None
+
+
+def _require_account(request: Request) -> dict[str, Any]:
+    account = current_account(request)
+    if account is None:
+        raise AuthError("Please log in first.", code="not_authenticated")
+    return account
+
+
+def _store(request: Request) -> ApplianceStore:
+    base = getattr(request.app.state, "store", None)
+    if base is None:  # pragma: no cover - only if lifespan did not run
+        raise RuntimeError("the appliance store is not initialised")
+
+    # Logged in: that account's own household. Anonymous visitors keep the shared
+    # "local" household so existing data and every unauthenticated test still work.
+    account = current_account(request)
+    if account is None:
+        return base
+    household = account.get("household_id")
+    if not household:
+        return base
+    try:
+        return storage_create_store(household_id=household)
+    except StoreError:
+        return ApplianceStore(household_id=household)
+
+
+# --- Accounts ----------------------------------------------------------------
+
+
+@app.exception_handler(AuthError)
+async def auth_error_handler(request: Request, exc: AuthError) -> JSONResponse:
+    status = {
+        "invalid_email": 422,
+        "invalid_password": 422,
+        "email_taken": 409,
+        "invalid_credentials": 401,
+        "not_authenticated": 401,
+    }.get(exc.code, 400)
+    return JSONResponse(
+        status_code=status,
+        content=ErrorResponse(
+            code=exc.code, message=str(exc), field=exc.field, details=[]
+        ).model_dump(),
+    )
+
+
+@app.post("/auth/register", tags=["accounts"], summary="Create an account (email + password)")
+async def auth_register(request: Request):
+    body = await request.json()
+    store = _account_store(request)
+    account, token = account_register(
+        store, (body or {}).get("email"), (body or {}).get("password"), (body or {}).get("name", "")
+    )
+    return {"token": token, "user": public_account(account)}
+
+
+@app.post("/auth/login", tags=["accounts"], summary="Log in and receive a bearer token")
+async def auth_login(request: Request):
+    body = await request.json()
+    store = _account_store(request)
+    account, token = account_login(store, (body or {}).get("email"), (body or {}).get("password"))
+    return {"token": token, "user": public_account(account)}
+
+
+@app.get("/auth/me", tags=["accounts"], summary="The account behind the bearer token")
+async def auth_me(request: Request):
+    return {"user": public_account(_require_account(request))}
 
 
 def _saved_list(store: ApplianceStore) -> SavedApplianceList:

@@ -61,6 +61,14 @@ ICONS = getattr(ft, "Icons", None) or getattr(ft, "icons")
 # ==================================================================
 API = os.environ.get("VOLTSPACE_API", "http://127.0.0.1:8000").rstrip("/")
 
+# Bearer token of the signed-in account. Empty means the shared anonymous household,
+# which is what a fresh install (and every existing test) starts with.
+AUTH = {"token": ""}
+
+
+def set_auth(token):
+    AUTH["token"] = token or ""
+
 # 圖示與「是否同時使用」是介面偏好，不是資料，所以留在本機。
 PREFS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop_prefs.json")
 
@@ -94,7 +102,10 @@ def request(path, *, method="GET", payload=None, timeout=25):
             f"{API}{path}",
             data=data,
             method=method,
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                **({"Authorization": f"Bearer {AUTH['token']}"} if AUTH["token"] else {}),
+            },
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -354,6 +365,19 @@ class Store:
                 json.dump(self.prefs, handle, ensure_ascii=False, indent=2)
         except Exception:
             pass
+
+    def load_token(self):
+        """Restore the session saved by a previous run, if any."""
+        set_auth(str(self.prefs.get("auth_token") or ""))
+        return bool(AUTH["token"])
+
+    def store_token(self, token):
+        set_auth(token)
+        self.prefs["auth_token"] = token or ""
+        self._write_prefs()
+
+    def has_account(self):
+        return bool(self.prefs.get("auth_token"))
 
     def remember(self, name, icon=None, on=None):
         entry = self.prefs.setdefault(str(name).strip().lower(), {})
@@ -1209,16 +1233,69 @@ def settings_screen(app, p):
             "the web page and the API always agree.", 13, "#BBBBBB", True),
         msg,
         button("Save settings", save),
+        button("Log out", lambda e: (app.store.store_token(""), app.history.clear(), app.go("login")),
+               bg=CARD, fg=WHITE),
         button("Load sample appliances", load_sample, bg=CARD, fg=WHITE),
         button("Clear all data", clear_all, bg=RED, fg=WHITE),
     ]
     return yellow_header(app, "Settings", 38), scroll_body(controls, top=20)
 
 
+# ==================================================================
+# Accounts
+# ==================================================================
+def login_screen(app, p):
+    """Log in / create an account. Skipped only when a saved token exists."""
+
+    email_tf = field("Email", "", width=300)
+    password_tf = field("Password (at least 8 characters)", "", width=300)
+    password_tf.password = True
+    name_tf = field("Display name (optional)", "", width=300)
+    msg = txt("", 14, RED, True)
+
+    def attempt(path):
+        email = (email_tf.value or "").strip()
+        password = password_tf.value or ""
+        if not email or not password:
+            msg.value = "Please enter your email and password."
+            msg.color = RED
+            app.page.update()
+            return
+        try:
+            answer = request(path, method="POST", payload={
+                "email": email, "password": password, "name": (name_tf.value or "").strip(),
+            })
+        except ApiError as error:
+            msg.value = str(error)
+            msg.color = RED
+            app.page.update()
+            return
+        app.store.store_token(answer.get("token", ""))
+        app.store.reload()
+        app.history.clear()
+        app.go("home")
+
+    heading = ft.Container(
+        content=txt("VoltSpace", 42, NAVY, True, align=ft.TextAlign.CENTER),
+        height=125, bgcolor=YELLOW, border_radius=radius(bl=30, br=30),
+        alignment=center(),
+    )
+    body = scroll_body([
+        txt("Sign in to keep your appliances in your own account.", 14, "#BBBBBB", True),
+        email_tf, password_tf, name_tf, msg,
+        button("Log in", lambda e: attempt("/auth/login")),
+        button("Create account", lambda e: attempt("/auth/register"), bg=CARD, fg=WHITE),
+        txt("Without an account you can still try the app on the shared household.",
+            12, "#888888", True),
+    ], top=30, spacing=14)
+    return heading, body
+
+
 SCREENS = {
     "home": home_screen, "appliances": appliances_screen, "form": form_screen,
     "cost": cost_screen, "logs": logs_screen, "suggest": suggest_screen,
     "guide": guide_screen, "load": load_screen, "settings": settings_screen,
+    "login": login_screen,
 }
 
 
@@ -1295,6 +1372,7 @@ def main(page: ft.Page):
 
     app = App(page)
     page.add(app.holder)
+    app.store.load_token()
 
     # A phone rotates, and the web client resizes when browser chrome appears.
     def on_resized(_event=None):
@@ -1302,7 +1380,7 @@ def main(page: ft.Page):
         app.rebuild()
 
     page.on_resized = on_resized
-    app.go("home")
+    app.go("home" if app.store.has_account() else "login")
 
 
 def run() -> None:

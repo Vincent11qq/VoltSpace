@@ -94,6 +94,17 @@ const I18N = {
     "breakdown.title": "用電等級",
     "recs.title": "節電建議",
     "recs.none": "目前沒有可提供的建議。",
+    "auth.login": "登入",
+    "auth.register": "註冊",
+    "auth.logout": "登出",
+    "auth.title": "登入 / 註冊帳號",
+    "auth.hint": "登入後，家電資料只屬於你自己的帳號。",
+    "auth.email": "電子郵件",
+    "auth.password": "密碼（至少 8 個字元）",
+    "auth.name": "顯示名稱（註冊時可選）",
+    "auth.signedIn": "已登入：{email}",
+    "auth.loggedOut": "已登出",
+    "auth.needFields": "請輸入電子郵件與密碼。",
     "recs.saving": "每月約可省 {kwh} 度（{twd} 元，約 {pct}% 用電）。",
     "products.title": "值得換的產品",
     "products.none": "沒有可推薦的產品（產品目錄目前是空的）。",
@@ -187,6 +198,17 @@ const I18N = {
     "breakdown.title": "Usage breakdown",
     "recs.title": "Saving tips",
     "recs.none": "No suggestions right now.",
+    "auth.login": "Log in",
+    "auth.register": "Sign up",
+    "auth.logout": "Log out",
+    "auth.title": "Log in / Create an account",
+    "auth.hint": "After logging in, your appliances belong to your account only.",
+    "auth.email": "Email",
+    "auth.password": "Password (at least 8 characters)",
+    "auth.name": "Display name (optional when signing up)",
+    "auth.signedIn": "Signed in as {email}",
+    "auth.loggedOut": "Logged out",
+    "auth.needFields": "Please enter your email and password.",
     "recs.saving": "Saves about {kwh} kWh a month ({twd} TWD, roughly {pct}% of usage).",
     "products.title": "Products worth buying",
     "products.none": "No products to suggest (the catalogue is empty).",
@@ -370,6 +392,90 @@ function setLanguage(next) {
   }
 }
 
+/* ------------------------------------------------------------------ accounts */
+
+const AUTH_KEY = "voltspace.token";
+let authToken = localStorage.getItem(AUTH_KEY) || "";
+let currentUser = null;
+
+function setAuthMessage(key, vars) {
+  const node = $("authMsg");
+  if (node) node.textContent = key ? t(key, vars) : "";
+}
+
+function renderAuthState() {
+  const button = $("authToggle");
+  const logout = $("authLogoutBtn");
+  if (!button) return;
+  button.textContent = currentUser ? t("auth.logout") : t("auth.login");
+  if (logout) logout.hidden = !currentUser;
+}
+
+async function submitAuth(path, successKey) {
+  const email = ($("authEmail").value || "").trim();
+  const password = $("authPassword").value || "";
+  const name = ($("authName").value || "").trim();
+  if (!email || !password) {
+    setAuthMessage("auth.needFields");
+    return;
+  }
+  try {
+    const answer = await api(path, { method: "POST", body: { email, password, name } });
+    authToken = answer.token;
+    localStorage.setItem(AUTH_KEY, authToken);
+    currentUser = answer.user;
+    setAuthMessage("auth.signedIn", { email: currentUser.email });
+    $("authPanel").hidden = true;
+    $("authPassword").value = "";
+    renderAuthState();
+    toast(t("auth.signedIn", { email: currentUser.email }));
+    // The household just changed: reload the saved list and recalculate everything.
+    await loadSaved();
+    if (state.items.length) refresh(); else applyEmpty();
+  } catch (error) {
+    setAuthMessage(null);
+    $("authMsg").textContent = error.message;
+  }
+}
+
+function logout() {
+  authToken = "";
+  currentUser = null;
+  localStorage.removeItem(AUTH_KEY);
+  renderAuthState();
+  setAuthMessage("auth.loggedOut");
+  loadSaved().then(() => (state.items.length ? refresh() : applyEmpty()));
+}
+
+function initAuth() {
+  renderAuthState();
+  const toggle = $("authToggle");
+  if (!toggle) return;
+  toggle.addEventListener("click", () => {
+    if (currentUser) {
+      logout();
+      return;
+    }
+    $("authPanel").hidden = !$("authPanel").hidden;
+  });
+  $("authLoginBtn").addEventListener("click", () => submitAuth("/auth/login", "auth.signedIn"));
+  $("authRegisterBtn").addEventListener("click", () => submitAuth("/auth/register", "auth.signedIn"));
+  $("authLogoutBtn").addEventListener("click", logout);
+}
+
+async function restoreSession() {
+  if (!authToken) return;
+  try {
+    const answer = await api("/auth/me");
+    currentUser = answer.user;
+  } catch {
+    authToken = "";
+    currentUser = null;
+    localStorage.removeItem(AUTH_KEY);
+  }
+  renderAuthState();
+}
+
 /* ------------------------------------------------------------------ network */
 
 const RETRY_CODES = new Set([429, 500, 502, 503, 504]);
@@ -413,6 +519,7 @@ function writeCatalogueCache(presets, tariffs) {
 
 async function api(path, { method = "GET", body, attempts = RETRY_ATTEMPTS } = {}) {
   const options = { method, headers: {} };
+  if (authToken) options.headers["Authorization"] = `Bearer ${authToken}`;
   if (body !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
@@ -1131,7 +1238,8 @@ async function andThenClearSaved() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  boot().catch((error) => {
+  initAuth();
+  restoreSession().finally(() => boot()).catch((error) => {
     console.error(error);
     toast(t("toast.bootFailed", { msg: error.message }), true);
   });

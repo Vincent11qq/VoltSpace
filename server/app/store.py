@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS appliances (
     power_factor  REAL,
     extra_hours   REAL    NOT NULL DEFAULT 0,
     overrides     TEXT    NOT NULL DEFAULT '[]',
+    household_id  TEXT,
     created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -160,9 +161,17 @@ class ApplianceStore:
     share across threads, and uvicorn serves requests from a threadpool.
     """
 
-    def __init__(self, path: Path | str | None = None) -> None:
+    def __init__(self, path: Path | str | None = None, household_id: str | None = None) -> None:
         self.path = Path(path).resolve() if path else default_path()
         self._lock = threading.Lock()
+        # "local" is the unauthenticated household every existing row already belongs to, so
+        # upgrading to accounts never hides anyone's saved appliances.
+        self.household_id = household_id or "local"
+
+    def _where(self) -> tuple[str, tuple[Any, ...]]:
+        """Rows of this household, plus legacy rows that predate accounts."""
+
+        return "COALESCE(household_id, 'local') = ?", (self.household_id,)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -188,22 +197,26 @@ class ApplianceStore:
     # --- reads -------------------------------------------------------------
     def list_appliances(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
+            where, args = self._where()
             rows = connection.execute(
-                "SELECT * FROM appliances ORDER BY id"
+                f"SELECT * FROM appliances WHERE {where} ORDER BY id", args
             ).fetchall()
         return [dict(row) for row in rows]
 
     def count(self) -> int:
         with self._connect() as connection:
-            row = connection.execute("SELECT COUNT(*) AS n FROM appliances").fetchone()
+            where, args = self._where()
+            row = connection.execute(
+                f"SELECT COUNT(*) AS n FROM appliances WHERE {where}", args
+            ).fetchone()
         return int(row["n"])
 
     # --- writes ------------------------------------------------------------
     def add_appliance(self, appliance: dict[str, Any]) -> dict[str, Any]:
         row = normalise_appliance(appliance)
-        columns = ", ".join(APPLIANCE_FIELDS)
-        placeholders = ", ".join("?" for _ in APPLIANCE_FIELDS)
-        values = [row[field] for field in APPLIANCE_FIELDS]
+        columns = ", ".join(APPLIANCE_FIELDS) + ", household_id"
+        placeholders = ", ".join("?" for _ in APPLIANCE_FIELDS) + ", ?"
+        values = [row[field] for field in APPLIANCE_FIELDS] + [self.household_id]
         with self._lock, self._connect() as connection:
             cursor = connection.execute(
                 f"INSERT INTO appliances ({columns}) VALUES ({placeholders})", values
@@ -218,16 +231,19 @@ class ApplianceStore:
         """Overwrite the whole list (used by "save my household" from the frontend)."""
 
         rows = [normalise_appliance(appliance) for appliance in appliances]
-        columns = ", ".join(APPLIANCE_FIELDS)
-        placeholders = ", ".join("?" for _ in APPLIANCE_FIELDS)
+        columns = ", ".join(APPLIANCE_FIELDS) + ", household_id"
+        placeholders = ", ".join("?" for _ in APPLIANCE_FIELDS) + ", ?"
+        where, args = self._where()
         with self._lock, self._connect() as connection:
-            connection.execute("DELETE FROM appliances")
+            connection.execute(f"DELETE FROM appliances WHERE {where}", args)
             for row in rows:
                 connection.execute(
                     f"INSERT INTO appliances ({columns}) VALUES ({placeholders})",
-                    [row[field] for field in APPLIANCE_FIELDS],
+                    [row[field] for field in APPLIANCE_FIELDS] + [self.household_id],
                 )
-            stored = connection.execute("SELECT * FROM appliances ORDER BY id").fetchall()
+            stored = connection.execute(
+                f"SELECT * FROM appliances WHERE {where} ORDER BY id", args
+            ).fetchall()
         return [dict(row) for row in stored]
 
     def update_appliance(self, appliance_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
@@ -239,38 +255,45 @@ class ApplianceStore:
 
         values = [_coerce_field(field, changes[field]) for field in fields]
         assignments = ", ".join(f"{field} = ?" for field in fields)
-        values.append(appliance_id)
+        where, args = self._where()
+        values.extend([appliance_id, *args])
         with self._lock, self._connect() as connection:
             connection.execute(
                 f"UPDATE appliances SET {assignments}, updated_at = datetime('now') "
-                "WHERE id = ?",
+                f"WHERE id = ? AND {where}",
                 values,
             )
             row = connection.execute(
-                "SELECT * FROM appliances WHERE id = ?", (appliance_id,)
+                f"SELECT * FROM appliances WHERE id = ? AND {where}", (appliance_id, *args)
             ).fetchone()
         return dict(row) if row else None
 
     def get_appliance(self, appliance_id: int) -> dict[str, Any] | None:
+        where, args = self._where()
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT * FROM appliances WHERE id = ?", (appliance_id,)
+                f"SELECT * FROM appliances WHERE id = ? AND {where}", (appliance_id, *args)
             ).fetchone()
         return dict(row) if row else None
 
     def delete_appliance(self, appliance_id: int) -> bool:
+        where, args = self._where()
         with self._lock, self._connect() as connection:
-            cursor = connection.execute("DELETE FROM appliances WHERE id = ?", (appliance_id,))
+            cursor = connection.execute(
+                f"DELETE FROM appliances WHERE id = ? AND {where}", (appliance_id, *args)
+            )
         return cursor.rowcount > 0
 
     def clear(self) -> None:
+        where, args = self._where()
         with self._lock, self._connect() as connection:
-            connection.execute("DELETE FROM appliances")
+            connection.execute(f"DELETE FROM appliances WHERE {where}", args)
 
 
 _MIGRATIONS = {
     "extra_hours": "ALTER TABLE appliances ADD COLUMN extra_hours REAL NOT NULL DEFAULT 0",
     "overrides": "ALTER TABLE appliances ADD COLUMN overrides TEXT NOT NULL DEFAULT '[]'",
+    "household_id": "ALTER TABLE appliances ADD COLUMN household_id TEXT",
 }
 
 

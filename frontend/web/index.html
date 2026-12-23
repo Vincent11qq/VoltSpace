@@ -34,8 +34,25 @@
       </label>
       <span id="conn" class="pill" data-i18n-title="conn.title" title="後端連線狀態"
             data-i18n="conn.checking">連線中…</span>
+      <button id="authToggle" class="lang-btn" type="button" data-i18n="auth.login">登入</button>
     </div>
   </header>
+
+  <!-- ============ account panel ============ -->
+  <section id="authPanel" class="card auth-panel" hidden>
+    <h2 data-i18n="auth.title">登入 / 註冊帳號</h2>
+    <p class="muted small" data-i18n="auth.hint">登入後，家電資料只屬於你自己的帳號。</p>
+    <input id="authEmail" type="email" autocomplete="email" data-i18n-ph="auth.email" placeholder="Email" />
+    <input id="authPassword" type="password" autocomplete="current-password"
+           data-i18n-ph="auth.password" placeholder="密碼（至少 8 個字元）" />
+    <input id="authName" autocomplete="name" data-i18n-ph="auth.name" placeholder="顯示名稱（註冊時可選）" />
+    <p id="authMsg" class="muted small"></p>
+    <div class="row2">
+      <button id="authLoginBtn" class="primary" type="button" data-i18n="auth.login">登入</button>
+      <button id="authRegisterBtn" class="ghost-btn" type="button" data-i18n="auth.register">註冊</button>
+    </div>
+    <button id="authLogoutBtn" class="ghost-btn" type="button" data-i18n="auth.logout" hidden>登出</button>
+  </section>
 
   <!-- ============ body ============ -->
   <main class="layout">

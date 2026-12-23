@@ -68,14 +68,18 @@ def supabase_settings() -> dict[str, Any] | None:
     }
 
 
-def create_store() -> Any:
-    """Return a store ready to use. Never returns ``None``."""
+def create_store(household_id: str | None = None) -> Any:
+    """Return a store ready to use. Never returns ``None``.
+
+    ``household_id`` scopes the store to one account (see app/accounts.py). Without it the
+    store keeps the original single-household behaviour that every existing test expects.
+    """
     from .store_supabase import SupabaseStore
 
     mode = _mode()
 
     if mode == "local":
-        return ApplianceStore()
+        return ApplianceStore(household_id=household_id)
 
     try:
         settings = supabase_settings()
@@ -93,6 +97,8 @@ def create_store() -> Any:
             )
         return ApplianceStore()
 
+    if household_id:
+        settings = {**settings, "household_id": household_id}
     store = SupabaseStore(**settings)
     try:
         # Prove the table is readable with a known layout before serving requests.
