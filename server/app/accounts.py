@@ -224,7 +224,7 @@ class SupabaseAccountStore:
         import httpx
 
         try:
-            with httpx.Client(timeout=15.0) as client:
+            with httpx.Client(timeout=6.0) as client:
                 response = client.request(
                     method,
                     f"{self.base}/accounts",
@@ -267,14 +267,30 @@ class SupabaseAccountStore:
 
 
 def create_account_store() -> Any:
-    """Supabase when configured, otherwise the local SQLite file."""
+    """Supabase when it is reachable, otherwise the local SQLite file.
+
+    Mirrors the appliance store's "auto" behaviour: a configured-but-dead Supabase must not
+    make login impossible. The probe is one cheap SELECT; any failure falls back.
+    """
 
     try:
         settings = supabase_settings()
-    except Exception:
-        settings = None
+    except Exception as exc:
+        print(f"[voltspace] account store: Supabase misconfigured, using local SQLite: {exc}")
+        return SqliteAccountStore()
+
     if settings:
-        return SupabaseAccountStore(settings)
+        store = SupabaseAccountStore(settings)
+        try:
+            store._request("GET", params=[("select", "id"), ("limit", "1")])
+            return store
+        except Exception as exc:
+            print(
+                "[voltspace] account store: Supabase accounts table unavailable "
+                f"({exc}); using local SQLite instead"
+            )
+            return SqliteAccountStore()
+
     return SqliteAccountStore()
 
 
