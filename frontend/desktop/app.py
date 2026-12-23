@@ -522,7 +522,9 @@ class Store:
         st["load"] = load
         st["recs"] = (dash.get("recommendations") or {}).get("recommendations") or []
         record_safety(st)
-        self._load_products()
+        # Product advice is only shown on the Suggestion screen; fetching it here made
+        # every save wait ~1.3 s for nothing.
+        st["products"] = []
 
     def _load_products(self):
         """Product advice from /product-recommendations, if any.
@@ -1147,6 +1149,9 @@ def logs_screen(app, p):
 
 def suggest_screen(app, p):
     st = app.store.st
+    if not st.get("products"):
+        # Fill in the product advice when the screen is actually opened.
+        app.store._load_products()
 
     def card(text, icon, tint=YELLOW):
         return ft.Container(

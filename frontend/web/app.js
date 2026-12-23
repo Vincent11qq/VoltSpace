@@ -852,7 +852,8 @@ async function refresh() {
     const data = await api("/household/dashboard", { method: "POST", body });
     state.lastSummary = data.summary;
     renderDashboard(data);
-    await refreshProducts(body.appliances, body.plan_id);
+    // Not awaited: the dashboard is already usable; product cards fill in when ready.
+    refreshProducts(body.appliances, body.plan_id);
   } catch (error) {
     toast(t("toast.calcFailed", { msg: error.message }), true);
   } finally {

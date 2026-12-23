@@ -6,8 +6,26 @@ import httpx
 from .storage import supabase_settings
 
 
+# The catalogue changes rarely; a minute of caching saves a full HTTPS round trip per
+# dashboard refresh. Keyed by (url, key) so switching projects invalidates it.
+_CACHE_TTL_SECONDS = 60.0
+_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+_CLIENT: httpx.Client | None = None
+
+
+def _client() -> httpx.Client:
+    global _CLIENT
+    if _CLIENT is None:
+        _CLIENT = httpx.Client(timeout=10.0)
+    return _CLIENT
+
+
+def clear_product_cache() -> None:
+    _CACHE.clear()
+
+
 def get_products() -> list[dict[str, Any]]:
-    """Fetch active products from the Supabase products table."""
+    """Fetch active products from the Supabase products table (cached for 60 s)."""
 
     settings = supabase_settings()
 
@@ -15,6 +33,10 @@ def get_products() -> list[dict[str, Any]]:
         return []
 
     url = settings["url"].rstrip("/") + "/rest/v1/products"
+    cache_key = (url, settings["key"])
+    cached = _CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+        return list(cached[1])
 
     headers = {
         "apikey": settings["key"],
@@ -29,20 +51,20 @@ def get_products() -> list[dict[str, Any]]:
     }
 
     try:
-        with httpx.Client(timeout=15.0) as client:
-            response = client.get(
-                url,
-                headers=headers,
-                params=params,
-            )
-            response.raise_for_status()
-
-        return response.json()
-
+        response = _client().get(
+            url,
+            headers=headers,
+            params=params,
+        )
+        response.raise_for_status()
+        products = response.json()
     except httpx.HTTPError as exc:
         raise RuntimeError(
             f"Could not fetch products from Supabase: {exc}"
         ) from exc
+
+    _CACHE[cache_key] = (time.monotonic(), list(products))
+    return products
 
 
 def get_product_recommendations(
