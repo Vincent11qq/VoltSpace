@@ -672,6 +672,9 @@ class Store:
     def save(self):
         """Replace the stored list with what the UI currently holds."""
         if not self.token:
+            # Recalculate before persisting: without this the Home screen kept showing the
+            # old Safety Status after "Clear all data" or "Load sample appliances".
+            self._recalculate()
             _persist_guest(self)
             return True
         try:
