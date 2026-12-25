@@ -62,6 +62,16 @@ class TestFletGuestSaves:
                         "default_voltage": 110}
             if path == "/tariffs":
                 return {"plans": [], "default_plan_id": "x"}
+            # Guest save recalculates through the stateless calculator endpoints.
+            if path == "/household/dashboard":
+                return {"bill": {"total_amount": 100.0, "season_label_en": "Summer"},
+                        "consumption": {"total_monthly_kwh": 40.0,
+                                        "appliances": [{"monthly_kwh": 40.0}]},
+                        "summary": {"effective_rate_per_kwh": 2.5},
+                        "recommendations": {"recommendations": []}}
+            if path == "/calculate/load":
+                return {"verdict": "near_limit", "total_power_watts": 900.0,
+                        "limit_watts": 1650.0}
             raise AssertionError(f"unexpected {path}")
 
         monkeypatch.setattr(app_module, "request", fake_request)
