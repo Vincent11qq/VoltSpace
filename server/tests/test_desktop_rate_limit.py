@@ -55,6 +55,7 @@ def fake_http(monkeypatch, tmp_path):
     })
 
     monkeypatch.setattr(app_module, "request", handler)
+    monkeypatch.setitem(app_module.AUTH, "token", "test-token")
     monkeypatch.setattr(app_module, "PREFS_FILE", str(tmp_path / "prefs.json"))
     return calls, responses
 

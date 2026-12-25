@@ -111,7 +111,13 @@ def _function_cells(node):
         current = stack.pop()
         if isinstance(current, ft.Container) and isinstance(current.content, ft.Column):
             kids = getattr(current.content, "controls", [])
-            if len(kids) == 2 and isinstance(kids[0], ft.Container) and isinstance(kids[1], ft.Text):
+            if (
+                len(kids) == 2
+                and isinstance(kids[0], ft.Container)
+                and isinstance(kids[1], ft.Text)
+                # The function cells have a computed width; the Profile button does not.
+                and current.width is not None
+            ):
                 found.append(current)
         for attribute in ("controls", "content"):
             child = getattr(current, attribute, None)

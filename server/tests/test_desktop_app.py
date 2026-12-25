@@ -216,6 +216,8 @@ class TestStoreAgainstStubbedBackend:
             raise AssertionError(f"unexpected request {method} {path}")
 
         monkeypatch.setattr(desktop, "request", fake_request)
+        # The store only loads a saved household when signed in (Profile -> log in).
+        monkeypatch.setitem(desktop.AUTH, "token", "test-token")
         monkeypatch.setattr(desktop, "PREFS_FILE", str(tmp_path / "prefs.json"))
         built = desktop.Store(prefs_path=str(tmp_path / "prefs.json"))
         return built, calls

@@ -432,11 +432,16 @@ class Store:
                 tariffs = cached.get("tariffs")
                 st["error"] = st["error"] or str(error)
 
-        try:
-            saved = request("/household/appliances")
-        except ApiError as error:
+        if AUTH["token"]:
+            try:
+                saved = request("/household/appliances")
+            except ApiError as error:
+                saved = {"appliances": []}
+                st["error"] = st["error"] or str(error)
+        else:
+            # Signed out: show no saved appliances. Logging in via Profile loads the
+            # account's own household.
             saved = {"appliances": []}
-            st["error"] = st["error"] or str(error)
 
         if presets:
             PRESETS[:] = [
@@ -812,8 +817,17 @@ def home_header(app):
                               width=40, height=40, border_radius=20, clip_behavior=ft.ClipBehavior.ANTI_ALIAS)
     else:
         avatar = circle(ICONS.PERSON, 40, "#E6E6E6", "#888888", 26)
-    profile = ft.Column([avatar, txt("Profile", 12, WHITE, True)], spacing=2,
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER, tight=True)
+    def open_profile(e):
+        # Not signed in -> login/register screen. Signed in -> Settings, where Log out lives.
+        app.go("settings" if AUTH["token"] else "login")
+
+    profile = ft.Container(
+        content=ft.Column([avatar, txt("Profile", 12, WHITE, True)], spacing=2,
+                          horizontal_alignment=ft.CrossAxisAlignment.CENTER, tight=True),
+        padding=pad(left=4, right=4, top=4, bottom=4),
+        border_radius=16, ink=True, tooltip="Profile / Log in",
+        on_click=open_profile,
+    )
     return ft.Container(
         content=ft.Row([logo(WHITE), search, profile], alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                        vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -1008,6 +1022,8 @@ def form_screen(app, p):
         app.page.update()
 
     def save(e):
+        if not AUTH["token"]:
+            return set_msg("Please log in from Profile to save appliances.")
         name = (name_tf.value or "").strip()
         w = parse_num(watts_tf.value, 1, 10000)
         h = parse_num(hours_tf.value, 0, 24)
@@ -1238,8 +1254,12 @@ def settings_screen(app, p):
             "the web page and the API always agree.", 13, "#BBBBBB", True),
         msg,
         button("Save settings", save),
-        button("Log out", lambda e: (app.store.store_token(""), app.history.clear(), app.go("login")),
-               bg=CARD, fg=WHITE),
+        button(
+            "Log out",
+            lambda e: (app.store.store_token(""), app.store.reload(),
+                       app.history.clear(), app.go("home")),
+            bg=CARD, fg=WHITE,
+        ),
         button("Load sample appliances", load_sample, bg=CARD, fg=WHITE),
         button("Clear all data", clear_all, bg=RED, fg=WHITE),
     ]
@@ -1290,7 +1310,7 @@ def login_screen(app, p):
         email_tf, password_tf, name_tf, msg,
         button("Log in", lambda e: attempt("/auth/login")),
         button("Create account", lambda e: attempt("/auth/register"), bg=CARD, fg=WHITE),
-        txt("Without an account you can still try the app on the shared household.",
+        txt("You can browse before logging in; saving appliances needs an account.",
             12, "#888888", True),
     ], top=30, spacing=14)
     return heading, body
@@ -1378,6 +1398,9 @@ def main(page: ft.Page):
     app = App(page)
     page.add(app.holder)
     app.store.load_token()
+    if AUTH["token"]:
+        # Store() was built before the saved token was read, so reload with the account.
+        app.store.reload()
 
     # A phone rotates, and the web client resizes when browser chrome appears.
     def on_resized(_event=None):
@@ -1385,7 +1408,8 @@ def main(page: ft.Page):
         app.rebuild()
 
     page.on_resized = on_resized
-    app.go("home" if app.store.has_account() else "login")
+    # Always start on Home: an account is optional until you want to save or load data.
+    app.go("home")
 
 
 def run() -> None:
