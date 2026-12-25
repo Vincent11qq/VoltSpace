@@ -808,10 +808,34 @@ def logo(color=WHITE):
 
 
 def button(label, on_click, bg=YELLOW, fg=NAVY, height=50):
-    return ft.Container(
-        content=txt(label, 20, fg, True), alignment=center(),
-        height=height, bgcolor=bg, border_radius=height / 2, on_click=on_click,
-        ink=True,   # ripple feedback on every button
+    face = ft.Container(
+        content=txt(label, 20, fg, True),
+        alignment=center(),
+        height=height,
+        bgcolor=bg,
+        border_radius=height / 2,
+        ink=True,
+        scale=ft.Scale(1.0),
+        animate_scale=ft.Animation(
+            120,
+            ft.AnimationCurve.EASE_OUT,
+        ),
+    )
+
+    def press(e):
+        face.scale = ft.Scale(1.05)
+        face.update()
+
+    def release(e):
+        face.scale = ft.Scale(1.0)
+        face.update()
+
+    return ft.GestureDetector(
+        content=face,
+        on_tap_down=press,
+        on_tap_up=release,
+        on_tap_cancel=release,
+        on_tap=on_click,
     )
 
 
