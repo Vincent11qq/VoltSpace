@@ -1165,6 +1165,10 @@ def form_screen(app, p):
     render_overrides()
 
     
+    def set_msg(t):
+        msg.value = t
+        app.page.update()
+
     def show_success(message):
         snack = ft.SnackBar(
             content=ft.Row(
