@@ -1164,9 +1164,27 @@ def form_screen(app, p):
 
     render_overrides()
 
-    def set_msg(t):
-        msg.value = t
-        app.page.update()
+    
+    def show_success(message):
+        snack = ft.SnackBar(
+            content=ft.Row(
+                [
+                    ft.Icon(ICONS.CHECK_CIRCLE, color=WHITE),
+                    txt(message, 15, WHITE, True),
+                ],
+                spacing=10,
+            ),
+            bgcolor=GREEN,
+            behavior=ft.SnackBarBehavior.FLOATING,
+            duration=2500,
+            width=330,
+        )
+    
+        if hasattr(app.page, "show_dialog"):
+            app.page.show_dialog(snack)
+        else:
+            app.page.open(snack)
+
 
     def preset(pr):
         name_tf.value, icon_key["v"] = pr[0], pr[1]
@@ -1211,6 +1229,11 @@ def form_screen(app, p):
             app.store._recalculate()
             _persist_guest(app.store)
             app.go("appliances")
+            
+            show_success(
+                "Appliance updated successfully!"
+                if edit else "Appliance added successfully!"
+            )
             return
         try:
             if edit:
@@ -1225,6 +1248,11 @@ def form_screen(app, p):
         app.store.remember(name, icon=icon_key["v"], on=bool(on_sw.value))
         app.store.reload()
         app.go("appliances")
+        
+        show_success(
+            "Appliance updated successfully!"
+            if edit else "Appliance added successfully!"
+        )
 
     def delete(e):
         if not app.store.token:
