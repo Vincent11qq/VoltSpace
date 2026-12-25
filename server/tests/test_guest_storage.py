@@ -48,7 +48,6 @@ class FakePrefs:
 
 @pytest.fixture()
 def signed_out(monkeypatch):
-    monkeypatch.setitem(app_module.AUTH, "token", "")
     monkeypatch.setattr(app_module, "_persist_guest", lambda store: None)
 
 
@@ -115,6 +114,7 @@ class TestFletGuestLoad:
         calls = []
 
         class Store:
+            token = ""
             st = {"appliances": [], "load": {}}
 
             def _recalculate(self):
@@ -134,11 +134,11 @@ class TestFletGuestLoad:
         assert "recalc" in calls and "rebuild" in calls
 
     def test_a_signed_in_user_is_not_overwritten_by_the_guest_list(self, monkeypatch):
-        monkeypatch.setitem(app_module.AUTH, "token", "token")
         monkeypatch.setitem(app_module.CLIENT, "prefs", FakePrefs({app_module.GUEST_KEY: "[]"}))
 
         class FakeApp:
-            store = type("S", (), {"st": {"appliances": [{"name": "Server"}]}})()
+            store = type("S", (), {"st": {"appliances": [{"name": "Server"}]},
+                                   "token": "token"})()
 
         asyncio.run(app_module._load_guest(FakeApp()))
         assert FakeApp.store.st["appliances"] == [{"name": "Server"}]

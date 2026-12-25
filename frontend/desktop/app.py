@@ -61,18 +61,57 @@ ICONS = getattr(ft, "Icons", None) or getattr(ft, "icons")
 # ==================================================================
 API = os.environ.get("VOLTSPACE_API", "http://127.0.0.1:8000").rstrip("/")
 
-# Bearer token of the signed-in account. Empty means the shared anonymous household,
-# which is what a fresh install (and every existing test) starts with.
-AUTH = {"token": ""}
-
-# Guest appliances live in this browser/device only (Flet SharedPreferences). Filled in
-# main(): prefs is the service, page lets guest saves schedule their async write.
+# The signed-in account's bearer token lives on each Store instance (one per page/session),
+# never in a module global: Flet web serves several visitors from one Python process.
+# It is remembered in the CLIENT's SharedPreferences (this browser/device), not in the
+# server-side prefs file.
+#
+# Guest appliances live in this browser/device only too. Filled in main(): prefs is the
+# client storage service, page lets async writes be scheduled.
 CLIENT = {"prefs": None, "page": None}
 GUEST_KEY = "voltspace.guest.v1"
+TOKEN_KEY = "voltspace.token.v1"
 
 
-def set_auth(token):
-    AUTH["token"] = token or ""
+def _persist_token(store):
+    """Remember/forget the session token in this browser's SharedPreferences only."""
+
+    prefs = CLIENT.get("prefs")
+    page = CLIENT.get("page")
+    if prefs is None or page is None:
+        return
+    value = store.token
+
+    async def _write():
+        try:
+            if value:
+                await prefs.set(TOKEN_KEY, value)
+            else:
+                await prefs.remove(TOKEN_KEY)
+        except Exception:
+            pass
+
+    try:
+        page.run_task(_write)
+    except Exception:
+        pass
+
+
+async def _restore_session(app):
+    """Read this browser's own token, then show the account (or the guest list)."""
+
+    prefs = CLIENT.get("prefs")
+    token = None
+    if prefs is not None:
+        try:
+            token = await prefs.get(TOKEN_KEY)
+        except Exception:
+            token = None
+    if token:
+        app.store.token = str(token)
+        app.store.reload()
+        app.rebuild()
+    await _load_guest(app)
 
 
 def _persist_guest(store):
@@ -100,7 +139,7 @@ def _persist_guest(store):
 async def _load_guest(app):
     """Restore the browser-local guest list at start (signed-out users only)."""
 
-    if AUTH["token"]:
+    if app.store.token:
         return
     prefs = CLIENT.get("prefs")
     if prefs is None:
@@ -152,7 +191,7 @@ RETRY_ATTEMPTS = 3
 RETRY_DELAY = 0.6
 
 
-def request(path, *, method="GET", payload=None, timeout=25):
+def request(path, *, method="GET", payload=None, timeout=25, token=None):
     """Minimal JSON client. urllib keeps Flet dependency-free.
 
     A platform edge can answer 429 while a service is cold or after a burst of requests
@@ -171,7 +210,7 @@ def request(path, *, method="GET", payload=None, timeout=25):
             method=method,
             headers={
                 "Content-Type": "application/json",
-                **({"Authorization": f"Bearer {AUTH['token']}"} if AUTH["token"] else {}),
+                **({"Authorization": f"Bearer {token}"} if token else {}),
             },
         )
         try:
@@ -396,13 +435,15 @@ def to_api(a):
 class Store:
     """The backend's saved household, plus the local interface preferences."""
 
-    def __init__(self, prefs_path=None):
+    def __init__(self, prefs_path=None, token=""):
         # Resolved here, not as a default argument: a default would bind the module
         # constant at import time and ignore later overrides (tests, packaged builds).
         self.path = prefs_path or PREFS_FILE
         self.prefs = {}
+        self.token = token or ""
         self.st = default_state()
         self._read_prefs()
+        self.load_token()      # drop any legacy server-side token before loading
         self.reload()
 
     # --- local preferences -------------------------------------------------
@@ -434,17 +475,23 @@ class Store:
             pass
 
     def load_token(self):
-        """Restore the session saved by a previous run, if any."""
-        set_auth(str(self.prefs.get("auth_token") or ""))
-        return bool(AUTH["token"])
+        """Drop the legacy server-side token; sessions are restored from the browser now.
+
+        Older builds wrote ``auth_token`` into desktop_prefs.json, which is shared by every
+        visitor of the hosted Flet page. That is why a visitor appeared already logged in.
+        """
+
+        if "auth_token" in self.prefs:
+            self.prefs.pop("auth_token", None)
+            self._write_prefs()
+        return bool(self.token)
 
     def store_token(self, token):
-        set_auth(token)
-        self.prefs["auth_token"] = token or ""
-        self._write_prefs()
+        self.token = token or ""
+        _persist_token(self)
 
     def has_account(self):
-        return bool(self.prefs.get("auth_token"))
+        return bool(self.token)
 
     def remember(self, name, icon=None, on=None):
         entry = self.prefs.setdefault(str(name).strip().lower(), {})
@@ -483,7 +530,7 @@ class Store:
             presets = cached["presets"]
         else:
             try:
-                presets = request("/appliances/presets")
+                presets = request("/appliances/presets", token=self.token)
                 self._remember_cached("presets", presets)
             except ApiError as error:
                 presets = cached.get("presets")
@@ -493,16 +540,16 @@ class Store:
             tariffs = cached["tariffs"]
         else:
             try:
-                tariffs = request("/tariffs")
+                tariffs = request("/tariffs", token=self.token)
                 self._remember_cached("tariffs", tariffs)
             except ApiError as error:
                 tariffs = cached.get("tariffs")
                 st["error"] = st["error"] or str(error)
 
         saved = None
-        if AUTH["token"]:
+        if self.token:
             try:
-                saved = request("/household/appliances")
+                saved = request("/household/appliances", token=self.token)
             except ApiError as error:
                 saved = {"appliances": []}
                 st["error"] = st["error"] or str(error)
@@ -569,11 +616,12 @@ class Store:
         if st.get("plan_id"):
             payload["plan_id"] = st["plan_id"]
         try:
-            dash = request("/household/dashboard", method="POST", payload=payload)
+            dash = request("/household/dashboard", method="POST", payload=payload, token=self.token)
             marked = [to_api(a) for a in st["appliances"] if a.get("on")]
             load = request(
                 "/calculate/load",
                 method="POST",
+                token=self.token,
                 payload={
                     "appliances": marked or [to_api(a) for a in st["appliances"]],
                     "voltage": st["volts"],
@@ -610,6 +658,7 @@ class Store:
             answer = request(
                 "/product-recommendations",
                 method="POST",
+                token=self.token,
                 payload={
                     "appliances": [to_api(a) for a in st["appliances"]],
                     **({"plan_id": st["plan_id"]} if st.get("plan_id") else {}),
@@ -622,13 +671,14 @@ class Store:
     # --- actions ----------------------------------------------------------
     def save(self):
         """Replace the stored list with what the UI currently holds."""
-        if not AUTH["token"]:
+        if not self.token:
             _persist_guest(self)
             return True
         try:
             request(
                 "/household/appliances",
                 method="PUT",
+                token=self.token,
                 payload={"appliances": [to_api(a) for a in self.st["appliances"]]},
             )
         except ApiError as error:
@@ -644,7 +694,7 @@ class Store:
                 {"id": index, "name": name, "icon": key, "watts": watts, "hours": hours,
                  "days": 30, "on": True, "kwh": 0.0}
             )
-        if not AUTH["token"]:
+        if not self.token:
             # Guest list: recompute locally from the backend and save to this browser.
             self._recalculate()
             _persist_guest(self)
@@ -894,7 +944,7 @@ def home_header(app):
         avatar = circle(ICONS.PERSON, 40, "#E6E6E6", "#888888", 26)
     def open_profile(e):
         # Not signed in -> login/register screen. Signed in -> Settings, where Log out lives.
-        app.go("settings" if AUTH["token"] else "login")
+        app.go("settings" if app.store.token else "login")
 
     profile = ft.Container(
         content=ft.Column([avatar, txt("Profile", 12, WHITE, True)], spacing=2,
@@ -1097,7 +1147,7 @@ def form_screen(app, p):
         app.page.update()
 
     def save(e):
-        guest = not AUTH["token"]
+        guest = not app.store.token
         name = (name_tf.value or "").strip()
         w = parse_num(watts_tf.value, 1, 10000)
         h = parse_num(hours_tf.value, 0, 24)
@@ -1137,9 +1187,11 @@ def form_screen(app, p):
             return
         try:
             if edit:
-                request(f"/household/appliances/{edit['id']}", method="PUT", payload=row)
+                request(f"/household/appliances/{edit['id']}", method="PUT", payload=row,
+                        token=app.store.token)
             else:
-                request("/household/appliances", method="POST", payload={"appliance": row})
+                request("/household/appliances", method="POST", payload={"appliance": row},
+                        token=app.store.token)
         except ApiError as error:
             return set_msg(str(error))
         # icon and the "used at the same time" switch are UI preferences: kept locally.
@@ -1148,14 +1200,14 @@ def form_screen(app, p):
         app.go("appliances")
 
     def delete(e):
-        if not AUTH["token"]:
+        if not app.store.token:
             st["appliances"] = [a for a in st["appliances"] if a.get("id") != edit.get("id")]
             app.store._recalculate()
             _persist_guest(app.store)
             app.go("appliances")
             return
         try:
-            request(f"/household/appliances/{edit['id']}", method="DELETE")
+            request(f"/household/appliances/{edit['id']}", method="DELETE", token=app.store.token)
         except ApiError as error:
             return set_msg(str(error))
         app.store.reload()
@@ -1496,10 +1548,8 @@ def main(page: ft.Page):
 
     app = App(page)
     page.add(app.holder)
+    # Drop any token an older build left in the shared server-side prefs file.
     app.store.load_token()
-    if AUTH["token"]:
-        # Store() was built before the saved token was read, so reload with the account.
-        app.store.reload()
 
     # A phone rotates, and the web client resizes when browser chrome appears.
     def on_resized(_event=None):
@@ -1509,7 +1559,7 @@ def main(page: ft.Page):
     page.on_resized = on_resized
     # Always start on Home: an account is optional. Guests keep their list in this browser.
     app.go("home")
-    page.run_task(_load_guest, app)
+    page.run_task(_restore_session, app)
 
 
 def run() -> None:

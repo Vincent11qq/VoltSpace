@@ -31,7 +31,7 @@ def fake_http(monkeypatch, tmp_path):
     calls: list[str] = []
     responses: dict[str, object] = {}
 
-    def handler(path, *, method="GET", payload=None, timeout=25):
+    def handler(path, *, method="GET", payload=None, timeout=25, token=None):
         calls.append(path)
         answer = responses.get(path)
         if isinstance(answer, Exception):
@@ -55,7 +55,6 @@ def fake_http(monkeypatch, tmp_path):
     })
 
     monkeypatch.setattr(app_module, "request", handler)
-    monkeypatch.setitem(app_module.AUTH, "token", "test-token")
     monkeypatch.setattr(app_module, "PREFS_FILE", str(tmp_path / "prefs.json"))
     return calls, responses
 
@@ -128,7 +127,7 @@ class TestOneFailureDoesNotWipeEverything:
                             "hours_per_day": 8, "days_per_month": 30}]
         }
 
-        store = app_module.Store()
+        store = app_module.Store(token="test-token")
 
         # The plan and the appliances still load...
         assert store.st["plan_id"] == "tw_residential_tiered"
@@ -145,12 +144,12 @@ class TestOneFailureDoesNotWipeEverything:
         responses["/tariffs"] = TARIFFS
         responses["/household/appliances"] = EMPTY
 
-        app_module.Store()                    # first run: everything answers
+        app_module.Store(token="test-token")                    # first run: everything answers
         assert app_module.PRESETS, "the first load should fill PRESETS"
 
         app_module.PRESETS.clear()
         responses["/appliances/presets"] = app_module.ApiError("HTTP 429 from /appliances/presets")
-        store = app_module.Store()            # second run: the catalogue is rate limited
+        store = app_module.Store(token="test-token")            # second run: the catalogue is rate limited
 
         assert app_module.PRESETS, "the cached catalogue should be used instead of nothing"
         assert store.st["amps"] == 15

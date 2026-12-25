@@ -76,7 +76,7 @@ def texts(node) -> list[str]:
 def add_screen(monkeypatch):
     """A Store that has loaded PRESETS the way the real one does."""
 
-    def fake_request(path, *, method="GET", payload=None, timeout=25):
+    def fake_request(path, *, method="GET", payload=None, timeout=25, token=None):
         if path == "/appliances/presets":
             return {
                 "presets": PRESET_ROWS,

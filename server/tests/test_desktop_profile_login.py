@@ -37,6 +37,7 @@ class FakePage:
 
 class StubStore:
     def __init__(self, *args, **kwargs):
+        self.token = kwargs.get("token", "")
         self.st = app_module.default_state()
         self.st["appliances"] = []
         self.st["amps"] = 15.0
@@ -59,12 +60,13 @@ class StubStore:
         return False
 
     def store_token(self, token):
-        return None
+        self.token = token or ""
 
 
 @pytest.fixture()
 def no_token(monkeypatch):
-    monkeypatch.setitem(app_module.AUTH, "token", "")
+    # Stores start signed out unless constructed with token=...
+    return None
 
 
 class TestSignedOut:
@@ -101,16 +103,14 @@ class TestSignedOut:
 
 class TestSignedIn:
     def test_profile_opens_settings_when_signed_in(self, monkeypatch):
-        monkeypatch.setitem(app_module.AUTH, "token", "test-token")
         monkeypatch.setattr(app_module, "Store", StubStore)
-        app = app_module.App(FakePage(), store=StubStore())
+        app = app_module.App(FakePage(), store=StubStore(token="test-token"))
         app.go("home")
         profile = _find_profile(app.holder.content)
         profile.on_click(None)
         assert app.current[0] == "settings"
 
     def test_reload_reads_the_household_when_signed_in(self, monkeypatch):
-        monkeypatch.setitem(app_module.AUTH, "token", "test-token")
         calls = []
 
         def fake_request(path, **kwargs):
@@ -138,7 +138,9 @@ class TestSignedIn:
             raise AssertionError(f"unexpected {path}")
 
         monkeypatch.setattr(app_module, "request", fake_request)
-        store = app_module.Store(prefs_path=str(SERVER / ".test-data" / "prefs_profile2.json"))
+        store = app_module.Store(
+            prefs_path=str(SERVER / ".test-data" / "prefs_profile2.json"), token="test-token"
+        )
 
         assert "/household/appliances" in calls
         assert [a["name"] for a in store.st["appliances"]] == ["My AC"]

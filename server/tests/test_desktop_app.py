@@ -161,7 +161,7 @@ class TestStoreAgainstStubbedBackend:
     def store(self, monkeypatch, tmp_path):
         calls: list[tuple[str, str]] = []
 
-        def fake_request(path, *, method="GET", payload=None, timeout=25):
+        def fake_request(path, *, method="GET", payload=None, timeout=25, token=None):
             calls.append((method, path))
             if path == "/appliances/presets":
                 return {
@@ -216,10 +216,9 @@ class TestStoreAgainstStubbedBackend:
             raise AssertionError(f"unexpected request {method} {path}")
 
         monkeypatch.setattr(desktop, "request", fake_request)
-        # The store only loads a saved household when signed in (Profile -> log in).
-        monkeypatch.setitem(desktop.AUTH, "token", "test-token")
         monkeypatch.setattr(desktop, "PREFS_FILE", str(tmp_path / "prefs.json"))
-        built = desktop.Store(prefs_path=str(tmp_path / "prefs.json"))
+        # Only a signed-in store loads a saved household (Profile -> log in).
+        built = desktop.Store(prefs_path=str(tmp_path / "prefs.json"), token="test-token")
         return built, calls
 
     def test_loads_the_household_and_the_numbers_from_the_backend(self, store):
