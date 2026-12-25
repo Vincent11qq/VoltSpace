@@ -105,6 +105,9 @@ const I18N = {
     "auth.signedIn": "已登入：{email}",
     "auth.loggedOut": "已登出",
     "auth.needFields": "請輸入電子郵件與密碼。",
+    "guest.count": "{n} 台（訪客模式・只存在這台瀏覽器）",
+    "guest.saved": "已存在這台瀏覽器（{n} 台）。登入帳號後才會同步到雲端。",
+    "guest.hint": "沒登入時資料只會留在這台瀏覽器，不會影響其他訪客。",
     "recs.saving": "每月約可省 {kwh} 度（{twd} 元，約 {pct}% 用電）。",
     "products.title": "值得換的產品",
     "products.none": "沒有可推薦的產品（產品目錄目前是空的）。",
@@ -209,6 +212,9 @@ const I18N = {
     "auth.signedIn": "Signed in as {email}",
     "auth.loggedOut": "Logged out",
     "auth.needFields": "Please enter your email and password.",
+    "guest.count": "{n} appliances (guest mode - stored in this browser only)",
+    "guest.saved": "Saved in this browser ({n}). Log in to sync them to your account.",
+    "guest.hint": "While logged out, data stays in this browser only and never affects other visitors.",
     "recs.saving": "Saves about {kwh} kWh a month ({twd} TWD, roughly {pct}% of usage).",
     "products.title": "Products worth buying",
     "products.none": "No products to suggest (the catalogue is empty).",
@@ -474,6 +480,31 @@ async function restoreSession() {
     localStorage.removeItem(AUTH_KEY);
   }
   renderAuthState();
+}
+
+
+/* ------------------------------------------------------------------ guest mode */
+
+// While signed out, appliances live in this browser only. Nothing is read from or written
+// to the server's shared anonymous household, so two visitors never see each other's data.
+const GUEST_KEY = "voltspace.guest.v1";
+
+function readGuestItems() {
+  try {
+    const raw = localStorage.getItem(GUEST_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeGuestItems(items) {
+  try {
+    localStorage.setItem(GUEST_KEY, JSON.stringify(items));
+  } catch {
+    /* private mode / quota: the session still works, it just will not persist */
+  }
 }
 
 /* ------------------------------------------------------------------ network */
@@ -763,6 +794,15 @@ function addPreset(preset) {
 /* ------------------------------------------------------------------ load/save */
 
 async function loadSaved() {
+  if (!authToken) {
+    state.items = readGuestItems().map((item) => ({ ...item, savedId: null }));
+    state.savedIds = new Set();
+    $("saveNote").textContent = state.items.length
+      ? t("guest.count", { n: state.items.length })
+      : t("saved.empty");
+    refresh();
+    return;
+  }
   const listing = await api("/household/appliances");
   state.items = listing.appliances.map((row) => ({
     name: row.name,
@@ -796,6 +836,13 @@ function toPayload(item) {
 }
 
 async function saveAll() {
+  if (!authToken) {
+    writeGuestItems(state.items.map(toPayload));
+    $("saveNote").textContent = t("guest.count", { n: state.items.length });
+    toast(t("guest.saved", { n: state.items.length }));
+    refresh();
+    return;
+  }
   try {
     const body = { appliances: state.items.map(toPayload) };
     const listing = await api("/household/appliances", { method: "PUT", body });
@@ -1238,6 +1285,13 @@ function describeFieldError(id) {
 }
 
 async function andThenClearSaved() {
+  if (!authToken) {
+    writeGuestItems([]);
+    $("saveNote").textContent = t("saved.empty");
+    toast(t("toast.cleared"));
+    loadSaved();
+    return;
+  }
   try {
     await api("/household/appliances", { method: "PUT", body: { appliances: [] } });
     $("saveNote").textContent = t("toast.cleared");

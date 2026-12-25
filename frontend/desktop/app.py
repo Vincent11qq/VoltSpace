@@ -65,9 +65,76 @@ API = os.environ.get("VOLTSPACE_API", "http://127.0.0.1:8000").rstrip("/")
 # which is what a fresh install (and every existing test) starts with.
 AUTH = {"token": ""}
 
+# Guest appliances live in this browser/device only (Flet SharedPreferences). Filled in
+# main(): prefs is the service, page lets guest saves schedule their async write.
+CLIENT = {"prefs": None, "page": None}
+GUEST_KEY = "voltspace.guest.v1"
+
 
 def set_auth(token):
     AUTH["token"] = token or ""
+
+
+def _persist_guest(store):
+    """Write the guest list to this browser only - no server call."""
+
+    prefs = CLIENT.get("prefs")
+    page = CLIENT.get("page")
+    if prefs is None or page is None:
+        return
+    items = [{k: v for k, v in a.items() if k != "kwh"} for a in store.st["appliances"]]
+    payload = json.dumps(items, ensure_ascii=False)
+
+    async def _write():
+        try:
+            await prefs.set(GUEST_KEY, payload)
+        except Exception:
+            pass
+
+    try:
+        page.run_task(_write)
+    except Exception:
+        pass
+
+
+async def _load_guest(app):
+    """Restore the browser-local guest list at start (signed-out users only)."""
+
+    if AUTH["token"]:
+        return
+    prefs = CLIENT.get("prefs")
+    if prefs is None:
+        return
+    try:
+        raw = await prefs.get(GUEST_KEY)
+    except Exception:
+        return
+    if not raw:
+        return
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return
+    if isinstance(items, list) and items:
+        app.store.st["appliances"] = items
+        app.store._recalculate()
+        app.rebuild()
+
+
+def _logout(app):
+    """Forget the account, show the guest list again."""
+
+    app.store.store_token("")
+    app.store.st["appliances"] = []
+    app.store.reload()
+    app.history.clear()
+    app.go("home")
+    page = CLIENT.get("page")
+    if page is not None:
+        try:
+            page.run_task(_load_guest, app)
+        except Exception:
+            pass
 
 # 圖示與「是否同時使用」是介面偏好，不是資料，所以留在本機。
 PREFS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop_prefs.json")
@@ -432,16 +499,15 @@ class Store:
                 tariffs = cached.get("tariffs")
                 st["error"] = st["error"] or str(error)
 
+        saved = None
         if AUTH["token"]:
             try:
                 saved = request("/household/appliances")
             except ApiError as error:
                 saved = {"appliances": []}
                 st["error"] = st["error"] or str(error)
-        else:
-            # Signed out: show no saved appliances. Logging in via Profile loads the
-            # account's own household.
-            saved = {"appliances": []}
+        # Signed out: keep whatever the guest list currently is (loaded from the browser
+        # by _load_guest). Never read the server's shared anonymous household.
 
         if presets:
             PRESETS[:] = [
@@ -466,22 +532,23 @@ class Store:
                 st["plan_id"],
             )
 
-        st["appliances"] = [
-            {
-                "id": row["id"],
-                "name": row["name"],
-                "icon": self.prefs.get(str(row["name"]).lower(), {}).get("icon")
-                or guess_icon(row["name"]),
-                "watts": row["power_watts"],
-                "hours": row["hours_per_day"],
-                "days": row["days_per_month"],
-                "on": self.prefs.get(str(row["name"]).lower(), {}).get("on", True),
-                "extra_hours": row.get("extra_hours") or 0.0,
-                "overrides": row.get("overrides") or [],
-                "kwh": 0.0,
-            }
-            for row in saved["appliances"]
-        ]
+        if saved is not None:
+            st["appliances"] = [
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "icon": self.prefs.get(str(row["name"]).lower(), {}).get("icon")
+                    or guess_icon(row["name"]),
+                    "watts": row["power_watts"],
+                    "hours": row["hours_per_day"],
+                    "days": row["days_per_month"],
+                    "on": self.prefs.get(str(row["name"]).lower(), {}).get("on", True),
+                    "extra_hours": row.get("extra_hours") or 0.0,
+                    "overrides": row.get("overrides") or [],
+                    "kwh": 0.0,
+                }
+                for row in saved["appliances"]
+            ]
         self._recalculate()
 
     def _recalculate(self):
@@ -555,6 +622,9 @@ class Store:
     # --- actions ----------------------------------------------------------
     def save(self):
         """Replace the stored list with what the UI currently holds."""
+        if not AUTH["token"]:
+            _persist_guest(self)
+            return True
         try:
             request(
                 "/household/appliances",
@@ -569,11 +639,16 @@ class Store:
 
     def load_sample(self):
         self.st["appliances"] = []
-        for name, key, watts, hours in PRESETS[:5]:
+        for index, (name, key, watts, hours) in enumerate(PRESETS[:5], start=1):
             self.st["appliances"].append(
-                {"name": name, "icon": key, "watts": watts, "hours": hours,
+                {"id": index, "name": name, "icon": key, "watts": watts, "hours": hours,
                  "days": 30, "on": True, "kwh": 0.0}
             )
+        if not AUTH["token"]:
+            # Guest list: recompute locally from the backend and save to this browser.
+            self._recalculate()
+            _persist_guest(self)
+            return
         self.save()
 
     def clear(self):
@@ -1022,8 +1097,7 @@ def form_screen(app, p):
         app.page.update()
 
     def save(e):
-        if not AUTH["token"]:
-            return set_msg("Please log in from Profile to save appliances.")
+        guest = not AUTH["token"]
         name = (name_tf.value or "").strip()
         w = parse_num(watts_tf.value, 1, 10000)
         h = parse_num(hours_tf.value, 0, 24)
@@ -1045,6 +1119,22 @@ def form_screen(app, p):
             "extra_hours": extra,
             "overrides": overrides,
         }
+        if guest:
+            # Guest mode: keep the appliance in this browser only (no server write).
+            item = {
+                "name": name, "icon": icon_key["v"], "watts": w, "hours": h, "days": d,
+                "on": bool(on_sw.value), "extra_hours": extra,
+                "overrides": [dict(entry) for entry in overrides], "kwh": 0.0,
+            }
+            if edit:
+                edit.update(item)
+            else:
+                st["appliances"].append({"id": max((a.get("id", 0) for a in st["appliances"]), default=0) + 1, **item})
+            app.store.remember(name, icon=icon_key["v"], on=bool(on_sw.value))
+            app.store._recalculate()
+            _persist_guest(app.store)
+            app.go("appliances")
+            return
         try:
             if edit:
                 request(f"/household/appliances/{edit['id']}", method="PUT", payload=row)
@@ -1058,6 +1148,12 @@ def form_screen(app, p):
         app.go("appliances")
 
     def delete(e):
+        if not AUTH["token"]:
+            st["appliances"] = [a for a in st["appliances"] if a.get("id") != edit.get("id")]
+            app.store._recalculate()
+            _persist_guest(app.store)
+            app.go("appliances")
+            return
         try:
             request(f"/household/appliances/{edit['id']}", method="DELETE")
         except ApiError as error:
@@ -1256,8 +1352,7 @@ def settings_screen(app, p):
         button("Save settings", save),
         button(
             "Log out",
-            lambda e: (app.store.store_token(""), app.store.reload(),
-                       app.history.clear(), app.go("home")),
+            lambda e: _logout(app),
             bg=CARD, fg=WHITE,
         ),
         button("Load sample appliances", load_sample, bg=CARD, fg=WHITE),
@@ -1395,6 +1490,10 @@ def main(page: ft.Page):
     # One cheap probe before the burst of loading requests (see warm_up).
     warm_up()
 
+    prefs = ft.SharedPreferences()      # client-side key-value store (auto-registers)
+    CLIENT["prefs"] = prefs
+    CLIENT["page"] = page
+
     app = App(page)
     page.add(app.holder)
     app.store.load_token()
@@ -1408,8 +1507,9 @@ def main(page: ft.Page):
         app.rebuild()
 
     page.on_resized = on_resized
-    # Always start on Home: an account is optional until you want to save or load data.
+    # Always start on Home: an account is optional. Guests keep their list in this browser.
     app.go("home")
+    page.run_task(_load_guest, app)
 
 
 def run() -> None:
