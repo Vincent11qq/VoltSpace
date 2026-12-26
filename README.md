@@ -14,7 +14,7 @@
 | 項目 | 值 |
 | --- | --- |
 | 版本 | `0.2.0` |
-| 測試 | **835 passed** |
+| 測試 | **839 passed** |
 | API | **22 條路由**（21 個 JSON 端點 + 1 個網頁介面）|
 | 介面 | 網頁版（中／英切換）、Flet 版（桌面視窗、網頁、手機同 Wi-Fi）|
 | 儲存 | 本機 SQLite（預設）或 Supabase（有設定就用）|
@@ -131,7 +131,7 @@ VoltSpace/
 │   │   ├── calculators/         用電量、電費、負載
 │   │   └── services/            建議、模擬
 │   ├── db/schema.sql            Supabase schema
-│   ├── tests/                   36 個檔案、835 個測試
+│   ├── tests/                   36 個檔案、839 個測試
 │   ├── tools/                   檢查與匯出工具
 │   ├── docs/                    integration.md、supabase.md、openapi.json、examples/
 │   └── start.py                 啟動器
@@ -248,7 +248,8 @@ monthly_hours = hours_per_day × (days_per_month − 例外天數)
 
 | 情境 | 數字 |
 | --- | --- |
-| 夏月 500 度（`tw_residential_tiered`）| 總額 **945.18** 元、有效費率 **2.4769** 元/度 |
+| 夏月 **381.6 度**（範例 `cost_summer_tiered.json`，`tw_residential_tiered`）| 總額 **945.18** 元、有效費率 **2.4769** 元/度 |
+| 夏月 500 度（對照用）| 120×1.78 + 210×2.55 + 170×3.80 = **1,395.10** 元 |
 | 學生房間建議（同一組家電）| 每度 2.4769 元；每月可省 **116.1** 度 / **287.56** 元；每年 **3450.72** 元 |
 | 模擬：冷氣時數減少 | 945.18 → **674.13** 元，省 **271.05** 元 |
 
@@ -334,7 +335,7 @@ curl -s http://127.0.0.1:8000/calculate/cost \
 
 ```bash
 cd server
-python -m pytest                      # 835 passed
+python -m pytest                      # 839 passed
 python tools/check_web_ui.py          # 網頁版靜態檢查
 python tools/check_web_i18n.py        # 中英字串一致
 python tools/check_docs_numbers.py    # 文件數字對得上程式
