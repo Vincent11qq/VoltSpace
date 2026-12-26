@@ -131,7 +131,7 @@ VoltSpace/
 │   │   ├── calculators/         用電量、電費、負載
 │   │   └── services/            建議、模擬
 │   ├── db/schema.sql            Supabase schema
-│   ├── tests/                   36 個檔案、839 個測試
+│   ├── tests/                   37 個檔案（36 個測試檔＋conftest.py）、839 個測試
 │   ├── tools/                   檢查與匯出工具
 │   ├── docs/                    integration.md、supabase.md、openapi.json、examples/
 │   └── start.py                 啟動器
