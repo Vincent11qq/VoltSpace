@@ -71,6 +71,7 @@ API = os.environ.get("VOLTSPACE_API", "http://127.0.0.1:8000").rstrip("/")
 CLIENT = {"prefs": None, "page": None}
 GUEST_KEY = "voltspace.guest.v1"
 TOKEN_KEY = "voltspace.token.v1"
+CIRCUIT_KEY = "voltspace.circuit.v1"
 
 
 def _persist_token(store):
@@ -98,20 +99,62 @@ def _persist_token(store):
 
 
 async def _restore_session(app):
-    """Read this browser's own token, then show the account (or the guest list)."""
+    """Read this browser's token and circuit settings, then the guest list if signed out."""
 
     prefs = CLIENT.get("prefs")
     token = None
+    circuit = None
     if prefs is not None:
         try:
             token = await prefs.get(TOKEN_KEY)
         except Exception:
             token = None
+        try:
+            circuit = await prefs.get(CIRCUIT_KEY)
+        except Exception:
+            circuit = None
+    changed = False
+    if circuit:
+        try:
+            saved = json.loads(circuit)
+            amps = float(saved.get("amps") or 0)
+            volts = float(saved.get("volts") or 0)
+            if 1 <= amps <= 200 and 1 <= volts <= 500:
+                app.store.st["amps"], app.store.st["volts"] = amps, volts
+                changed = True
+        except (TypeError, ValueError, AttributeError):
+            pass
     if token:
         app.store.token = str(token)
+        changed = True
+    if changed:
         app.store.reload()
         app.rebuild()
     await _load_guest(app)
+
+
+def _persist_circuit(store):
+    """Remember Settings -> Breaker / Voltage in this browser (Flet web: localStorage)."""
+
+    prefs = CLIENT.get("prefs")
+    page = CLIENT.get("page")
+    if prefs is None or page is None:
+        return
+    payload = json.dumps({
+        "amps": float(store.st.get("amps") or 0),
+        "volts": float(store.st.get("volts") or 0),
+    })
+
+    async def _write():
+        try:
+            await prefs.set(CIRCUIT_KEY, payload)
+        except Exception:
+            pass
+
+    try:
+        page.run_task(_write)
+    except Exception:
+        pass
 
 
 def _persist_guest(store):
@@ -1506,7 +1549,25 @@ def settings_screen(app, p):
             msg.value = "Breaker / voltage value is invalid."
             msg.color = RED
             return app.page.update()
+        current_volts = float(st.get("volts") or 110)
+        if abs(v - current_volts) > 0.01:
+            blocking = [
+                item for item in st["appliances"]
+                if item.get("voltage") and abs(float(item["voltage"]) - v) > 0.01
+            ]
+            if blocking:
+                names = ", ".join(
+                    f"{item['name']} ({float(item['voltage']):g} V)" for item in blocking[:3]
+                )
+                more = f" and {len(blocking) - 3} more" if len(blocking) > 3 else ""
+                msg.value = (
+                    f"Can't change the circuit to {v:g} V: {names}{more} "
+                    "use a different voltage. Remove or change those appliances first."
+                )
+                msg.color = RED
+                return app.page.update()
         st["amps"], st["volts"] = a, v
+        _persist_circuit(app.store)
         app.store.reload()          # the backend recalculates with the new circuit
         msg.value = "Saved. Numbers recalculated by the backend."
         msg.color = GREEN
