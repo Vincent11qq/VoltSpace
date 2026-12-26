@@ -14,12 +14,12 @@
 | 項目 | 值 |
 | --- | --- |
 | 版本 | `0.2.0` |
-| 測試 | **839 passed** |
+| 測試 | **850 passed** |
 | API | **22 條路由**（21 個 JSON 端點 + 1 個網頁介面）|
 | 介面 | 網頁版（中／英切換）、Flet 版（桌面視窗、網頁、手機同 Wi-Fi）|
 | 儲存 | 本機 SQLite（預設）或 Supabase（有設定就用）|
 | 帳號 | 註冊／登入；訪客資料只存在自己的瀏覽器 |
-| Python 比例 | **90%**（含測試與工具）、**79%**（只算產品程式碼）|
+| Python 比例 | **90%**（含測試與工具）、**80%**（只算產品程式碼）|
 
 ## 目錄
 
@@ -131,7 +131,7 @@ VoltSpace/
 │   │   ├── calculators/         用電量、電費、負載
 │   │   └── services/            建議、模擬
 │   ├── db/schema.sql            Supabase schema
-│   ├── tests/                   37 個檔案（36 個測試檔＋conftest.py）、839 個測試
+│   ├── tests/                   38 個檔案（37 個測試檔＋conftest.py）、850 個測試
 │   ├── tools/                   檢查與匯出工具
 │   ├── docs/                    integration.md、supabase.md、openapi.json、examples/
 │   └── start.py                 啟動器
@@ -335,7 +335,7 @@ curl -s http://127.0.0.1:8000/calculate/cost \
 
 ```bash
 cd server
-python -m pytest                      # 839 passed
+python -m pytest                      # 850 passed
 python tools/check_web_ui.py          # 網頁版靜態檢查
 python tools/check_web_i18n.py        # 中英字串一致
 python tools/check_docs_numbers.py    # 文件數字對得上程式

@@ -278,6 +278,8 @@ STATUS_COLOR = {"safe": GREEN, "near": ORANGE, "over": RED, "none": "#888888"}
 
 # 由 Store.reload() 從 /appliances/presets 填入：(顯示名稱, key, 瓦數, 每日時數)
 PRESETS = []
+# preset key -> nameplate voltage (110 / 220), filled from /appliances/presets
+PRESET_VOLTAGE = {}
 # 由 Store.reload() 填入：名稱（中英）-> preset key，用來決定圖示
 NAME_INDEX = {}
 
@@ -429,7 +431,30 @@ def to_api(a):
             {"date": entry["date"], "hours": float(entry["hours"])}
             for entry in a["overrides"]
         ]
+    # Voltage belongs to the appliance. Without it the backend falls back to the circuit
+    # voltage, which made a 220 V air conditioner look like a 110 V one (twice the current).
+    if a.get("voltage"):
+        payload["voltage"] = float(a["voltage"])
     return payload
+
+
+def voltage_mismatch(appliance_volts, circuit_volts):
+    """Refuse an appliance whose voltage differs from the circuit being checked.
+
+    Load checks describe one circuit, so adding 110 V and 220 V appliances together would
+    add currents that were computed at different voltages. Changing Settings -> Circuit
+    voltage is the way to check the other circuit.
+    """
+    if appliance_volts is None or circuit_volts is None:
+        return None
+    appliance, circuit = float(appliance_volts), float(circuit_volts)
+    if abs(appliance - circuit) < 0.01:
+        return None
+    return (
+        f"{appliance:g} V is not the circuit voltage ({circuit:g} V). "
+        "This appliance can't be added. Change Circuit voltage in Settings first if it "
+        f"runs on its own {appliance:g} V circuit."
+    )
 
 
 class Store:
@@ -561,6 +586,10 @@ class Store:
                 (p["name_en"], p["key"], p["power_watts"], p["hours_per_day"])
                 for p in presets["presets"]
             ]
+            PRESET_VOLTAGE.clear()
+            for p in presets["presets"]:
+                if p.get("voltage"):
+                    PRESET_VOLTAGE[str(p["key"])] = float(p["voltage"])
             NAME_INDEX.clear()
             for p in presets["presets"]:
                 NAME_INDEX[str(p["name_en"]).lower()] = p["key"]
@@ -589,6 +618,7 @@ class Store:
                     "watts": row["power_watts"],
                     "hours": row["hours_per_day"],
                     "days": row["days_per_month"],
+                    "voltage": row.get("voltage"),
                     "on": self.prefs.get(str(row["name"]).lower(), {}).get("on", True),
                     "extra_hours": row.get("extra_hours") or 0.0,
                     "overrides": row.get("overrides") or [],
@@ -691,11 +721,19 @@ class Store:
         return True
 
     def load_sample(self):
+        # A household is checked as one circuit: only presets matching the circuit voltage
+        # are loaded (the 220 V air conditioner is skipped on a 110 V circuit).
+        circuit = float(self.st.get("volts") or 110.0)
+        matching = [
+            p for p in PRESETS
+            if abs(float(PRESET_VOLTAGE.get(p[1], circuit)) - circuit) < 0.01
+        ][:5] or PRESETS[:5]
         self.st["appliances"] = []
-        for index, (name, key, watts, hours) in enumerate(PRESETS[:5], start=1):
+        for index, (name, key, watts, hours) in enumerate(matching, start=1):
             self.st["appliances"].append(
                 {"id": index, "name": name, "icon": key, "watts": watts, "hours": hours,
-                 "days": 30, "on": True, "kwh": 0.0}
+                 "days": 30, "on": True, "voltage": PRESET_VOLTAGE.get(key, circuit),
+                 "kwh": 0.0}
             )
         if not self.token:
             # Guest list: recompute locally from the backend and save to this browser.
@@ -1101,8 +1139,14 @@ def form_screen(app, p):
     st = app.store.st
     edit = next((a for a in st["appliances"] if a["id"] == p.get("id")), None) if p.get("mode") == "edit" else None
 
+    circuit_volts = float(st.get("volts") or 110)
     name_tf = field("Appliance name", edit["name"] if edit else "")
     watts_tf = field("Power (W)", f"{edit['watts']:g}" if edit else "", number=True)
+    volts_tf = field(
+        "Voltage (V)",
+        f"{float((edit or {}).get('voltage') or circuit_volts):g}",
+        number=True,
+    )
     hours_tf = field("Hours per day", fmt_hours(edit["hours"]) if edit else "", number=True)
     days_tf = field("Days per month", f"{edit['days']:g}" if edit else "30", number=True)
     on_sw = ft.Switch(value=edit["on"] if edit else True, active_color=YELLOW)
@@ -1190,9 +1234,30 @@ def form_screen(app, p):
             app.page.open(snack)
 
 
+    def show_warning(message):
+        snack = ft.SnackBar(
+            content=ft.Row(
+                [ft.Icon(ICONS.WARNING_AMBER, color=WHITE),
+                 txt(message, 14, WHITE, True)],
+                spacing=10,
+            ),
+            bgcolor=RED,
+            behavior=ft.SnackBarBehavior.FLOATING,
+            duration=4000,
+            width=330,
+        )
+        try:
+            if hasattr(app.page, "show_dialog"):
+                app.page.show_dialog(snack)
+            else:
+                app.page.open(snack)
+        except Exception:
+            pass
+
     def preset(pr):
         name_tf.value, icon_key["v"] = pr[0], pr[1]
         watts_tf.value, hours_tf.value = f"{pr[2]:g}", f"{pr[3]:g}"
+        volts_tf.value = f"{PRESET_VOLTAGE.get(pr[1], circuit_volts):g}"
         app.page.update()
 
     def save(e):
@@ -1209,12 +1274,20 @@ def form_screen(app, p):
             return set_msg("Hours per day must be 0 - 24.")
         if d is None:
             return set_msg("Days per month must be 1 - 31.")
+        v = parse_num(volts_tf.value, 1, 1000)
+        if v is None:
+            return set_msg("Voltage must be 1 - 1000 V.")
+        mismatch = voltage_mismatch(v, circuit_volts)
+        if mismatch:
+            show_warning(mismatch)
+            return set_msg(mismatch)
         extra = parse_num(extra_tf.value or "0", 0, 744) or 0.0
         row = {
             "name": name,
             "power_watts": w,
             "hours_per_day": h,
             "days_per_month": d,
+            "voltage": v,
             "extra_hours": extra,
             "overrides": overrides,
         }
@@ -1222,7 +1295,7 @@ def form_screen(app, p):
             # Guest mode: keep the appliance in this browser only (no server write).
             item = {
                 "name": name, "icon": icon_key["v"], "watts": w, "hours": h, "days": d,
-                "on": bool(on_sw.value), "extra_hours": extra,
+                "voltage": v, "on": bool(on_sw.value), "extra_hours": extra,
                 "overrides": [dict(entry) for entry in overrides], "kwh": 0.0,
             }
             if edit:
@@ -1281,7 +1354,7 @@ def form_screen(app, p):
                           on_click=lambda e, pr=pr: preset(pr)) for pr in PRESETS],
             wrap=True, spacing=8, run_spacing=8))
     controls += [
-        name_tf, watts_tf, hours_tf, days_tf,
+        name_tf, watts_tf, volts_tf, hours_tf, days_tf,
         ft.Row([txt("Used at the same time", 18, WHITE, True), on_sw],
                alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         txt("Days that broke the habit", 18, WHITE, True),
