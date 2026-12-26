@@ -136,6 +136,9 @@ const I18N = {
     "toast.clearFailed": "清除失敗：{msg}",
     "toast.bootFailed": "啟動失敗：{msg}",
     "empty.status": "尚未接上電器",
+    "verdict.within": "裕度內",
+    "verdict.near": "接近上限",
+    "verdict.over": "超過上限",
     "verdict.noLimit": "未設定迴路上限",
     "outlet.cost": "預估 {twd} 元 / 月",
     "amps.withLimit": "{a} A（上限 {limit} A）",
@@ -245,7 +248,10 @@ const I18N = {
     "toast.clearFailed": "Clear failed: {msg}",
     "toast.bootFailed": "Startup failed: {msg}",
     "empty.status": "Nothing plugged in",
-    "verdict.noLimit": "No circuit limit set",
+    "verdict.within": "WITHIN MARGIN",
+    "verdict.near": "NEAR LIMIT",
+    "verdict.over": "OVER LIMIT",
+    "verdict.noLimit": "NO LIMIT SET",
     "outlet.cost": "About {twd} TWD / month",
     "amps.withLimit": "{a} A (limit {limit} A)",
     "plug.line": "{name} ({w}W · {h}h/day{qty})",
@@ -1002,10 +1008,13 @@ function renderDashboard(data) {
     : summary.load_severity === "warning" ? "warn" : "";
   outlet.className = `card outlet ${severity}`.trim();
 
+  // Neutral wording only (same labels as the Flet interface): an estimate must not claim
+  // that a circuit is safe. The API's verdict values stay safe / near_limit / over_limit /
+  // no_limit; only what the user reads changes.
   const verdictText = {
-    safe: "STATUS: SAFE",
-    near_limit: "WARNING: HIGH LOAD",
-    over_limit: "DANGER: CIRCUIT OVERLOADED",
+    safe: t("verdict.within"),
+    near_limit: t("verdict.near"),
+    over_limit: t("verdict.over"),
     no_limit: t("verdict.noLimit"),
   }[summary.load_verdict] || "—";
   $("status").textContent = verdictText;
