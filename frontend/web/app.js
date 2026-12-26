@@ -23,6 +23,7 @@ const state = {
   // and the volts, so the UI must not assume 110 V.
   circuitVoltage: 110,
   circuitLabel: null,
+  circuitKey: null,
   margin: 0.8,
   planId: null,
   month: null,
@@ -156,6 +157,8 @@ const I18N = {
     "err.min": "「{label}」必須大於等於 {min}",
     "err.max": "「{label}」必須小於等於 {max}",
     "err.name": "請填「名稱」，例如 除濕機",
+    "err.voltageAppliance": "這台是 {v} V，但目前選的迴路是 {circuit} V。負載檢查只加總同一電壓的電流；請先改選 {v} V 的迴路。",
+    "err.voltageCircuit": "無法把迴路改成 {circuit} V：{names} 的電壓不同。請先移除這些家電。",
     "title.remove": "移除",
     "lang.button": "EN",
     "lang.title": "Switch to English",
@@ -263,6 +266,8 @@ const I18N = {
     "err.min": "\"{label}\" must be at least {min}",
     "err.max": "\"{label}\" must be at most {max}",
     "err.name": "Please enter a name, e.g. dehumidifier",
+    "err.voltageAppliance": "This appliance runs on {v} V, but the selected circuit is {circuit} V. A load check adds currents at one voltage — pick the {v} V circuit first.",
+    "err.voltageCircuit": "Can't switch the circuit to {circuit} V: {names} use a different voltage. Remove those appliances first.",
     "title.remove": "Remove",
     "lang.button": "中文",
     "lang.title": "切換成中文",
@@ -646,6 +651,49 @@ function readField(id, { label, hint, min, max, integer = false, fallback = null
   return value;
 }
 
+/* ------------------------------------------------------------- circuit voltage */
+
+// A load check adds currents at ONE voltage. Like the Flet interface, the web app keeps the
+// selected circuit and the household at the same voltage: an appliance of another voltage
+// cannot be added, the circuit cannot be switched under existing appliances, and the choice
+// is remembered in this browser so a reload does not silently go back to 110 V.
+const CIRCUIT_KEY = "voltspace.circuit.v1";
+const circuitKey = (circuit) => `${circuit.amps}:${circuit.voltage}`;
+const circuitVolts = () => Number(state.circuitVoltage) || 110;
+
+/** Does this appliance voltage differ from the circuit (or the given circuit voltage)? */
+function voltageDiffers(itemVolts, circuitVoltage = circuitVolts()) {
+  if (itemVolts === null || itemVolts === undefined || !circuitVoltage) return false;
+  return Math.abs(Number(itemVolts) - Number(circuitVoltage)) > 0.01;
+}
+
+function readCircuitSettings() {
+  try {
+    const raw = localStorage.getItem(CIRCUIT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCircuitSettings() {
+  try {
+    localStorage.setItem(
+      CIRCUIT_KEY,
+      JSON.stringify({ key: state.circuitKey, amps: state.limitAmps })
+    );
+  } catch {
+    /* private mode: the choice simply will not persist */
+  }
+}
+
+function applyCircuit(circuit) {
+  state.circuitKey = circuitKey(circuit);
+  state.circuitVoltage = Number(circuit.voltage);
+  state.circuitLabel = circuit.label_zh;
+  state.limitAmps = Number(circuit.amps);
+}
+
 /* -------------------------------------------------------------------- setup */
 
 async function boot() {
@@ -677,11 +725,17 @@ async function boot() {
   state.plans = tariffs.plans;
   state.planId = tariffs.default_plan_id;
   state.limitAmps = presets.default_circuit_amps;
+  const savedCircuit = readCircuitSettings();
+  if (savedCircuit && typeof savedCircuit.key === "string") state.circuitKey = savedCircuit.key;
   rebuildNameIndex();
 
   buildPlanSelect(tariffs);
   buildMonthSelect();
   buildCircuitSelect(presets);
+  if (savedCircuit && Number(savedCircuit.amps) > 0) {
+    state.limitAmps = Number(savedCircuit.amps);
+    $("ampsLimit").value = String(state.limitAmps);
+  }
   // Set once at startup. buildCircuitSelect is also called when the language changes, and
   // must not reset a margin the user already picked.
   $("margin").value = String(state.margin);
@@ -720,7 +774,16 @@ function buildMonthSelect(preselect) {
 
 function buildCircuitSelect(presets) {
   const select = $("circuit");
+  const previousAmps = state.limitAmps;
   select.innerHTML = "";
+
+  // Option values identify the whole circuit: two circuits can share 15 A (the 110 V room
+  // socket and the 220 V air-conditioner circuit), so amps alone are ambiguous.
+  let chosen = presets.circuits.find((c) => circuitKey(c) === state.circuitKey) || null;
+  if (!chosen && presets.circuits.length) {
+    const defaultKey = `${presets.default_circuit_amps ?? previousAmps}:${presets.default_voltage ?? 110}`;
+    chosen = presets.circuits.find((c) => circuitKey(c) === defaultKey) || presets.circuits[0];
+  }
   for (const circuit of presets.circuits) {
     const label = pick(circuit.label_zh, circuit.label_en);
     const option = el(
@@ -728,16 +791,18 @@ function buildCircuitSelect(presets) {
       null,
       `${label} (${circuit.amps}A × ${circuit.voltage}V = ${circuit.max_watts}W)`
     );
-    option.value = String(circuit.amps);
-    // Remember the voltage for whichever circuit ends up selected.
-    if (circuit.amps === (presets.default_circuit_amps || state.limitAmps)) {
-      option.selected = true;
-      state.circuitVoltage = circuit.voltage;
-      state.circuitLabel = circuit.label_zh;
-    }
+    option.value = circuitKey(circuit);
+    if (chosen && circuitKey(circuit) === circuitKey(chosen)) option.selected = true;
     select.append(option);
   }
+  if (chosen) {
+    const keepAmps = state.circuitKey === circuitKey(chosen) ? previousAmps : null;
+    applyCircuit(chosen);
+    if (keepAmps) state.limitAmps = keepAmps;   // a custom amps value survives a redraw
+  }
   $("ampsLimit").value = String(state.limitAmps ?? presets.default_circuit_amps);
+  const voltsField = $("cVolts");
+  if (voltsField) voltsField.value = String(state.circuitVoltage || 110);
 }
 
 /* ------------------------------------------------------------------ presets */
@@ -775,6 +840,10 @@ function renderPresets() {
 }
 
 function addPreset(preset) {
+  if (voltageDiffers(preset.voltage)) {
+    toast(t("err.voltageAppliance", { v: preset.voltage, circuit: circuitVolts() }), true);
+    return;
+  }
   state.items.push({
     // Store the catalogue's canonical (Chinese) name, not the label on screen. The same
     // appliance then has one identity whichever language it was added in, and displayName()
@@ -1182,19 +1251,27 @@ function bindEvents() {
     refresh();
   });
   $("circuit").addEventListener("change", (event) => {
-    state.limitAmps = Number(event.target.value);
-    const chosen = state.circuits.find((c) => String(c.amps) === event.target.value);
-    if (chosen) {
-      state.circuitVoltage = chosen.voltage;
-      state.circuitLabel = chosen.label_zh;
+    const chosen = state.circuits.find((c) => circuitKey(c) === event.target.value);
+    if (!chosen) return;
+    const blocking = state.items.filter((item) => voltageDiffers(item.voltage, chosen.voltage));
+    if (blocking.length) {
+      const names = blocking.slice(0, 3).map((item) => displayName(item.name)).join(", ");
+      toast(t("err.voltageCircuit", { circuit: chosen.voltage, names }), true);
+      if (state.circuitKey) event.target.value = state.circuitKey;
+      return;
     }
+    applyCircuit(chosen);
     $("ampsLimit").value = String(state.limitAmps);
+    const voltsField = $("cVolts");
+    if (voltsField) voltsField.value = String(state.circuitVoltage || 110);
+    writeCircuitSettings();
     refresh();
   });
   $("ampsLimit").addEventListener("change", (event) => {
     const value = Number(event.target.value);
     if (value > 0) {
       state.limitAmps = value;
+      writeCircuitSettings();
       refresh();
     }
   });
@@ -1236,6 +1313,10 @@ function bindEvents() {
       label: t("field.volts"), hint: t("hint.volts"), min: 1, max: 1000, fallback: 110,
     });
     if (volts === undefined) return describeFieldError("cVolts");
+    if (voltageDiffers(volts)) {
+      toast(t("err.voltageAppliance", { v: volts, circuit: circuitVolts() }), true);
+      return describeFieldError("cVolts");
+    }
 
     const hours = readField("cHours", {
       label: t("field.hours"), hint: t("hint.hours"), min: 0, max: 24,
@@ -1266,7 +1347,7 @@ function bindEvents() {
     };
     state.items.push(item);
     $("customForm").reset();
-    $("cVolts").value = "110";
+    $("cVolts").value = String(circuitVolts());
     $("cDays").value = "30";
     $("cQty").value = "1";
     $("customForm").hidden = true;

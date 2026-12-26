@@ -14,12 +14,12 @@
 | 項目 | 值 |
 | --- | --- |
 | 版本 | `0.2.0` |
-| 測試 | **855 passed** |
+| 測試 | **867 passed** |
 | API | **22 條路由**（21 個 JSON 端點 + 1 個網頁介面）|
 | 介面 | 網頁版（中／英切換）、Flet 版（桌面視窗、網頁、手機同 Wi-Fi）|
 | 儲存 | 本機 SQLite（預設）或 Supabase（有設定就用）|
 | 帳號 | 註冊／登入；訪客資料只存在自己的瀏覽器 |
-| Python 比例 | **90%**（含測試與工具）、**80%**（只算產品程式碼）|
+| Python 比例 | **90%**（含測試與工具）、**79%**（只算產品程式碼）|
 
 ## 目錄
 
@@ -131,7 +131,7 @@ VoltSpace/
 │   │   ├── calculators/         用電量、電費、負載
 │   │   └── services/            建議、模擬
 │   ├── db/schema.sql            Supabase schema
-│   ├── tests/                   39 個檔案（38 個測試檔＋conftest.py）、855 個測試
+│   ├── tests/                   40 個檔案（39 個測試檔＋conftest.py）、867 個測試
 │   ├── tools/                   檢查與匯出工具
 │   ├── docs/                    integration.md、supabase.md、openapi.json、examples/
 │   └── start.py                 啟動器
@@ -313,12 +313,16 @@ curl -s http://127.0.0.1:8000/calculate/cost \
 - 右上角切換中／英（`localStorage` 記住 `voltspace.lang`）。
 - 靜態資源網址帶 `?v=<修改時間>`、HTML 送 `no-cache`，改檔後不會看到舊畫面。
 - 未登入時家電存瀏覽器（`voltspace.guest.v1`）、登入後跟帳號。
+- 電壓規則：家電的 Voltage 必須等於所選迴路的電壓才能加入；有不同電壓的家電時不能切換迴路；
+  選擇記在 `voltspace.circuit.v1`（迴路選單的選項值用 `amps:voltage`，110V/15A 與 220V/15A 不再撞在一起）。
 
 ### Flet 版（`frontend/desktop/app.py`）
 
 - 螢幕：Home、Safety Logs、My appliances、Add/Edit、Cost Estimation、Suggestion、
   App guide、Settings、Log in/Register。
 - 每個數字來自 API；只有圖示與「同時使用」開關是介面偏好。
+- 電壓：每台家電帶自己的 Voltage 到後端；與 Settings 的迴路電壓不同時顯示提示且不能加入，
+  也不能在還有不同電壓家電時切換迴路電壓；breaker／voltage 記在瀏覽器（SharedPreferences）。
 - **Profile 按鈕**：未登入 → 登入頁；已登入 → Settings（有 Log out）。
 - 例外日編輯、Quick fill、返回箭頭、所有可點元素的水波回饋。
 - 版面依視窗大小縮放（設計框 414×896，手機 390×700 會縮到視窗大小；旋轉會重繪）。
@@ -335,7 +339,7 @@ curl -s http://127.0.0.1:8000/calculate/cost \
 
 ```bash
 cd server
-python -m pytest                      # 855 passed
+python -m pytest                      # 867 passed
 python tools/check_web_ui.py          # 網頁版靜態檢查
 python tools/check_web_i18n.py        # 中英字串一致
 python tools/check_docs_numbers.py    # 文件數字對得上程式
