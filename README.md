@@ -14,7 +14,7 @@
 | 項目 | 值 |
 | --- | --- |
 | 版本 | `0.2.0` |
-| 測試 | **909 passed** |
+| 測試 | **916 passed** |
 | API | **27 條路由**（26 個 JSON 端點 + 1 個網頁介面）|
 | 介面 | 網頁版（中／英切換）、Flet 版（桌面視窗、網頁、手機同 Wi-Fi）|
 | 儲存 | 本機 SQLite（預設）或 Supabase（有設定就用）|
@@ -103,7 +103,7 @@ Windows 防火牆第一次會問（選「允許私人網路」）。
 | **用電量** | 家電瓦數 × 每日時數 × 每月天數（數量）|
 | **電費** | 依級距／時間電價／單一費率方案計算；夏月／非夏月判斷；支援兩期帳單 |
 | **負載檢查** | 「同時使用」的家電電流加總 vs 迴路容量（`WITHIN MARGIN` / `NEAR LIMIT` / `OVER LIMIT`，**不宣稱安全**）|
-| **多迴路** | 新增／編輯／刪除電路（名稱、安培、電壓）並把家電分配到各電路；每條電路各自檢查，全屋總瓦數可和選用的總開關比較；舊家電會依電壓自動歸到預設電路 |
+| **多迴路** | 新增／編輯／刪除電路（名稱、安培、電壓）並把家電分配到各電路；每條電路各自檢查，全屋總瓦數可和選用的總開關比較；舊家電會依電壓自動歸到預設電路；Flet 版 Home 可切換要看的電路（Auto／各電路／總開關） |
 | **節電建議** | 10 條規則式建議（中英雙語，附預估節省金額）|
 | **產品建議** | 依家電分類從 Supabase `products` 表找更省電的機型 |
 | **情境模擬** | 改時數／換機種，比較前後差異；**不改動已儲存的資料** |
@@ -133,7 +133,7 @@ VoltSpace/
 │   │   └── services/            建議、模擬
 │   ├── db/schema.sql            Supabase schema（含 circuits 表）
 │   ├── db/add-circuits.sql      既有 Supabase 專案加電路（一次性）
-│   ├── tests/                   42 個檔案（41 個測試檔＋conftest.py）、909 個測試
+│   ├── tests/                   42 個檔案（41 個測試檔＋conftest.py）、916 個測試
 │   ├── tools/                   檢查與匯出工具
 │   ├── docs/                    integration.md、supabase.md、openapi.json、examples/
 │   └── start.py                 啟動器
@@ -347,7 +347,7 @@ curl -s http://127.0.0.1:8000/calculate/cost \
 
 ```bash
 cd server
-python -m pytest                      # 909 passed
+python -m pytest                      # 916 passed
 python tools/check_web_ui.py          # 網頁版靜態檢查
 python tools/check_web_i18n.py        # 中英字串一致
 python tools/check_docs_numbers.py    # 文件數字對得上程式

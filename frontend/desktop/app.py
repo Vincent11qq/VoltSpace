@@ -265,6 +265,7 @@ def _logout(app):
     app.store.store_token("")
     app.store.st["appliances"] = []
     app.store.st["circuits"] = []
+    app.store.st["focus_circuit_id"] = None
     app.store.reload()
     app.history.clear()
     app.go("home")
@@ -417,14 +418,41 @@ def cost_breakdown(st):
     return bill, tk, rows
 
 
-def safety_of(st):
-    """(percent of limit used, ui key, watts in use, limit watts) from /calculate/load."""
-    load = st.get("load") or {}
+def safety_for(load):
+    """(percent of limit used, ui key, watts in use, limit watts) for one load dict."""
+    load = load or {}
     key = VERDICT_UI.get(load.get("verdict") or "no_limit", "none")
     used = load.get("total_power_watts") or 0.0
     limit = load.get("limit_watts") or 0.0
     pct = (used / limit * 100.0) if limit else 0.0
     return pct, key, used, limit
+
+
+def safety_of(st):
+    """The backend's automatic focus: the main switch, or the circuit nearest its limit."""
+    return safety_for(st.get("load") or {})
+
+
+def focused_load(st):
+    """What Home's big figure shows: the circuit the user picked, or the automatic one."""
+
+    focus = st.get("focus_circuit_id")
+    if focus is None:
+        return st.get("load") or {}
+    circuit = next(
+        (c for c in (st.get("circuits") or []) if c.get("id") == focus), None
+    )
+    if circuit is None:
+        return st.get("load") or {}
+    if circuit.get("is_main"):
+        return (st.get("whole_house") or {}).get("main") or {}
+    return next(
+        (
+            load for load in (st.get("circuit_loads") or [])
+            if load.get("circuit_id") == focus
+        ),
+        {},
+    )
 
 
 def load_line(used, limit):
@@ -499,6 +527,7 @@ def default_state():
         "circuits": [],
         "circuit_loads": [],
         "whole_house": {},
+        "focus_circuit_id": None,
         "amps": 15.0,
         "volts": 110.0,
         "plan_id": None,
@@ -814,6 +843,10 @@ class Store:
             st["load"] = max(
                 ranked, key=lambda c: c.get("usage_percent_of_limit") or 0.0, default={}
             )
+        if st.get("focus_circuit_id") is not None and not any(
+            c.get("id") == st.get("focus_circuit_id") for c in circuits
+        ):
+            st["focus_circuit_id"] = None
         st["recs"] = (dash.get("recommendations") or {}).get("recommendations") or []
         record_safety(st)
         # Product advice is only shown on the Suggestion screen; fetching it here made
@@ -1196,8 +1229,73 @@ def plug_graphic(key, color):
 
 def home_screen(app, p):
     st = app.store.st
-    score, key, load, cap = safety_of(st)
+    score, key, load, cap = safety_for(focused_load(st))
     color = STATUS_COLOR[key]
+
+    circuits = [c for c in (st.get("circuits") or []) if c.get("id") is not None]
+    focus_id = st.get("focus_circuit_id")
+    focus_circuit = next((c for c in circuits if c.get("id") == focus_id), None)
+    auto_load = st.get("load") or {}
+    auto_name = auto_load.get("name") or ""
+    auto_circuit = next(
+        (c for c in circuits if c.get("id") == auto_load.get("circuit_id")), None
+    )
+    if auto_circuit is not None:
+        auto_name = auto_circuit.get("name") or auto_name
+        if auto_circuit.get("is_main"):
+            auto_name += " (main switch)"
+    if focus_circuit is not None:
+        note = ("Main switch: " if focus_circuit.get("is_main") else "") + str(
+            focus_circuit.get("name") or ""
+        )
+    else:
+        note = f"Auto: {auto_name}" if auto_name else "Auto"
+
+    def choose_focus(e):
+        value = None
+        if e is not None and getattr(e, "control", None) is not None:
+            value = getattr(e.control, "value", None)
+        if value in (None, "", "auto"):
+            app.store.st["focus_circuit_id"] = None
+        else:
+            try:
+                app.store.st["focus_circuit_id"] = int(value)
+            except (TypeError, ValueError):
+                app.store.st["focus_circuit_id"] = None
+        # Redraw only this screen (app.go would push another entry on the Back history).
+        app.current = ("home", {})
+        app.holder.content = app.build("home")
+        app.page.update()
+
+    focus_rows = []
+    if circuits:
+        options = [ft.dropdown.Option(key="auto", text="Auto (main / worst circuit)")]
+        for circuit in circuits:
+            option_label = (
+                f"{circuit.get('name')} ({float(circuit.get('amps') or 0):g} A / "
+                f"{float(circuit.get('voltage') or 0):g} V)"
+            )
+            if circuit.get("is_main"):
+                option_label += " - main"
+            options.append(
+                ft.dropdown.Option(key=str(circuit.get("id")), text=option_label)
+            )
+        focus_dd = ft.Dropdown(
+            label="Showing",
+            options=options,
+            value=str(focus_id) if focus_circuit is not None else "auto",
+            text_size=14, bgcolor=CARD, color=WHITE, border_radius=14, filled=True,
+            border_color=CARD, focused_border_color=YELLOW,
+            label_style=ft.TextStyle(color="#BBBBBB", size=12, font_family=BODY,
+                                     weight=ft.FontWeight.BOLD),
+            text_style=ft.TextStyle(color=WHITE, size=14, font_family=BODY,
+                                    weight=ft.FontWeight.BOLD),
+            on_select=choose_focus, width=250,
+        )
+        focus_rows = [
+            ft.Container(focus_dd, alignment=center()),
+            ft.Container(txt(note, 12, "#BBBBBB", True), alignment=center()),
+        ]
 
     def action(icon, label, target):
         return ft.Container(
@@ -1259,6 +1357,7 @@ def home_screen(app, p):
                spacing=gaps, run_spacing=12, wrap=True),
         ft.Container(height=8),
         txt("Safety Status", 22, WHITE, True),
+        *focus_rows,
         ft.Container(txt(STATUS_LABEL[key], 38, WHITE, True), alignment=center()),
         # Member A's big figure, re-described: a percentage of the circuit limit is a
         # fact from /calculate/load, not a safety rating.
@@ -1972,6 +2071,7 @@ def login_screen(app, p):
             app.page.update()
             return
         app.store.store_token(answer.get("token", ""))
+        app.store.st["focus_circuit_id"] = None
         app.store.reload()
         app.history.clear()
         app.go("home")

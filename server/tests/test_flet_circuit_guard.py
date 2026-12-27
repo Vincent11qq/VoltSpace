@@ -396,3 +396,119 @@ class TestSignedInCircuits:
 
         assert ("POST", "/household/circuits") in calls
         assert ("GET", "/household/circuits") in calls
+
+
+class TestHomeFocus:
+    """Home can show the automatic circuit (main / worst) or a picked one."""
+
+    def _store_with_loads(self, store, with_main=True):
+        store.st["circuits"] = [dict(ROOM), dict(AC_CIRCUIT)]
+        if with_main:
+            store.st["circuits"].append(
+                {"id": 3, "name": "Main switch", "amps": 50.0, "voltage": 110.0,
+                 "is_main": True, "max_watts": 5500.0}
+            )
+        store.st["circuit_loads"] = [
+            {"circuit_id": 1, "name": "Room", "amps": 15.0, "voltage": 110.0,
+             "appliance_count": 1, "total_power_watts": 900.0, "limit_watts": 1650.0,
+             "usage_percent_of_limit": 54.55, "verdict": "near_limit",
+             "severity": "warning"},
+            {"circuit_id": 2, "name": "AC", "amps": 15.0, "voltage": 220.0,
+             "appliance_count": 1, "total_power_watts": 900.0, "limit_watts": 3300.0,
+             "usage_percent_of_limit": 27.27, "verdict": "safe", "severity": "ok"},
+        ]
+        main = {
+            "circuit_id": 3, "name": "Main switch", "amps": 50.0, "voltage": 110.0,
+            "limit_watts": 5500.0, "total_power_watts": 1800.0,
+            "usage_percent_of_limit": 32.73, "verdict": "safe", "severity": "ok",
+        } if with_main else None
+        store.st["whole_house"] = {
+            "appliance_count": 2, "circuit_count": 2, "total_power_watts": 1800.0,
+            "unassigned_appliance_count": 0, "main": main,
+        }
+        store.st["load"] = main if main else store.st["circuit_loads"][0]
+        store.st["focus_circuit_id"] = None
+        return store
+
+    def _home_status(self, app):
+        labels = set(app_module.STATUS_LABEL.values())
+        for node in walk(app.holder.content):
+            if isinstance(node, ft.Text) and node.value in labels:
+                return str(node.value)
+        return None
+
+    def _home_dropdown(self, app):
+        return next(
+            node for node in walk(app.holder.content) if isinstance(node, ft.Dropdown)
+        )
+
+    def _choose(self, app, value):
+        dropdown = self._home_dropdown(app)
+        dropdown.value = value
+        dropdown.on_select(type("E", (), {"control": dropdown})())
+
+    def test_home_lists_auto_and_every_circuit(self, store):
+        self._store_with_loads(store)
+        app = app_module.App(FakePage(), store=store)
+        app.go("home")
+        dropdown = self._home_dropdown(app)
+        assert [option.key for option in dropdown.options] == ["auto", "1", "2", "3"]
+        assert dropdown.value == "auto"
+
+    def test_auto_uses_the_main_switch_when_one_exists(self, store):
+        self._store_with_loads(store)
+        app = app_module.App(FakePage(), store=store)
+        app.go("home")
+        assert app_module.focused_load(store.st) is store.st["whole_house"]["main"]
+        assert self._home_status(app) == "WITHIN MARGIN"
+
+    def test_choosing_a_circuit_changes_the_home_reading(self, store):
+        self._store_with_loads(store)
+        app = app_module.App(FakePage(), store=store)
+        app.go("home")
+        self._choose(app, "1")
+
+        assert store.st["focus_circuit_id"] == 1
+        assert app_module.focused_load(store.st)["circuit_id"] == 1
+        assert self._home_status(app) == "NEAR LIMIT"
+        assert any(
+            isinstance(node, ft.Text) and "55% of limit" in str(node.value)
+            for node in walk(app.holder.content)
+        )
+
+    def test_switching_between_two_circuits_and_back_to_auto(self, store):
+        self._store_with_loads(store)
+        app = app_module.App(FakePage(), store=store)
+        app.go("home")
+        self._choose(app, "2")
+        assert app_module.focused_load(store.st)["circuit_id"] == 2
+        assert self._home_status(app) == "WITHIN MARGIN"
+
+        self._choose(app, "3")
+        assert app_module.focused_load(store.st)["circuit_id"] == 3
+
+        self._choose(app, "auto")
+        assert store.st["focus_circuit_id"] is None
+        assert app_module.focused_load(store.st) is store.st["whole_house"]["main"]
+
+    def test_without_a_main_switch_auto_is_the_worst_circuit(self, store):
+        self._store_with_loads(store, with_main=False)
+        app = app_module.App(FakePage(), store=store)
+        app.go("home")
+        assert app_module.focused_load(store.st) is store.st["load"]
+        assert self._home_status(app) == "NEAR LIMIT"
+
+    def test_a_vanished_focus_falls_back_to_auto(self, store):
+        self._store_with_loads(store)
+        store.st["focus_circuit_id"] = 99
+        assert app_module.focused_load(store.st) is store.st["load"]
+        app = app_module.App(FakePage(), store=store)
+        app.go("home")
+        assert self._home_dropdown(app).value == "auto"
+
+    def test_a_recalculation_drops_a_vanished_focus(self, store):
+        self._store_with_loads(store)
+        store.st["appliances"] = [fan_on_room()]
+        store.st["focus_circuit_id"] = 99
+        store._recalculate()
+        assert store.st["focus_circuit_id"] is None
