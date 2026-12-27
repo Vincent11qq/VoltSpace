@@ -253,7 +253,18 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 }
 
 /* --- circuit -------------------------------------------------------------- */
-.circuit-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.circuit-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.circuit-row > .field { flex: 1 1 160px; min-width: 0; }
+.circuit-actions { margin-top: 0; align-items: center; }
+.switch-line { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.circuit-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.circuit-item {
+  display: flex; justify-content: space-between; gap: 10px; align-items: center;
+  padding: 8px 12px; border-radius: 12px; background: var(--bg); cursor: pointer; font-size: 13px;
+}
+.circuit-item.active { box-shadow: var(--shadow-in); font-weight: 700; }
+.circuit-meta { font-size: 11px; text-align: right; }
+.whole-house { margin: 8px 0 0; }
 @media (max-width: 700px) { .circuit-row { grid-template-columns: 1fr; } }
 
 /* --- results -------------------------------------------------------------- */

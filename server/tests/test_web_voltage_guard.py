@@ -1,10 +1,9 @@
-"""The web client applies the same voltage rule as the Flet client.
+"""The web client keeps appliances and circuits at matching voltages.
 
-A load check adds currents at one voltage: an appliance whose voltage differs from the
-selected circuit is refused, the circuit cannot be switched under existing appliances of
-another voltage, and the chosen circuit is remembered so a reload does not silently reset a
-220 V household to 110 V. The circuit <option> values must identify amps AND volts, because
-110 V / 15 A and 220 V / 15 A used to collide on the value "15".
+With user-defined circuits, an appliance's voltage comes from its circuit. Adding one whose
+voltage differs from the selected circuit is refused; the server rejects a stored mismatch
+too. Every appliance carries its ``circuit_id`` so the backend can check each circuit on its
+own and sum the whole house separately.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from pathlib import Path
 SERVER = Path(__file__).resolve().parent.parent
 WEB = SERVER.parent / "frontend" / "web"
 SOURCE = (WEB / "app.js").read_text(encoding="utf-8")
+HTML = (WEB / "index.html").read_text(encoding="utf-8")
 
 
 def between(source: str, start: str, end: str) -> str:
@@ -21,63 +21,122 @@ def between(source: str, start: str, end: str) -> str:
     return source[beginning : source.index(end, beginning)]
 
 
-class TestCircuitIdentity:
-    def test_option_values_identify_amps_and_volts(self):
-        assert "option.value = circuitKey(circuit);" in SOURCE
-
-    def test_the_old_amps_only_value_is_gone(self):
-        assert "option.value = String(circuit.amps);" not in SOURCE
-
-    def test_circuits_sharing_15_amps_no_longer_collide(self):
-        assert "const circuitKey = (circuit) => `${circuit.amps}:${circuit.voltage}`;" in SOURCE
-
-    def test_the_change_handler_looks_up_the_full_key(self):
-        handler = between(SOURCE, '$("circuit").addEventListener("change"', '$("ampsLimit")')
-        assert "circuitKey(c) === event.target.value" in handler
-
-
-class TestVoltageGuard:
+class TestVoltageRule:
     def test_adding_a_preset_of_another_voltage_is_refused(self):
-        preset = between(SOURCE, "function addPreset(preset) {", "/* ------------------------------------------------------------------ load/save */")
+        preset = between(
+            SOURCE, "function addPreset(preset) {",
+            "/* ------------------------------------------------------------------ load/save */",
+        )
         assert "if (voltageDiffers(preset.voltage))" in preset
-        assert 'err.voltageAppliance' in preset
+        assert "err.voltageAppliance" in preset
 
     def test_adding_a_custom_appliance_of_another_voltage_is_refused(self):
         assert "if (voltageDiffers(volts))" in SOURCE
-        # the message is shown and the voltage field highlighted
         section = between(SOURCE, "if (voltageDiffers(volts))", "if (hours === undefined)")
-        assert 'err.voltageAppliance' in section
+        assert "err.voltageAppliance" in section
         assert 'describeFieldError("cVolts")' in section
 
-    def test_switching_the_circuit_under_existing_appliances_is_refused(self):
-        handler = between(SOURCE, '$("circuit").addEventListener("change"', '$("ampsLimit")')
-        assert "voltageDiffers(item.voltage, chosen.voltage)" in handler
-        assert "err.voltageCircuit" in handler
-        assert "event.target.value = state.circuitKey" in handler
+    def test_voltage_comparison_uses_a_tolerance(self):
+        fn = between(SOURCE, "function voltageDiffers(", "function applyCircuit")
+        assert "> 0.01" in fn
 
-    def test_a_matching_voltage_is_allowed(self):
-        assert "function voltageDiffers(" in SOURCE
-        assert "> 0.01" in between(SOURCE, "function voltageDiffers(", "function readCircuitSettings")
+    def test_a_new_appliance_needs_a_circuit(self):
+        preset = between(
+            SOURCE, "function addPreset(preset) {",
+            "/* ------------------------------------------------------------------ load/save */",
+        )
+        assert "const circuit = selectedCircuit();" in preset
+        assert "err.noCircuit" in preset
+        assert 'if (!state.circuitId)' in SOURCE
+        assert "err.noCircuit" in SOURCE
 
 
-class TestCircuitIsRemembered:
-    def test_the_choice_is_written_to_localstorage(self):
-        assert 'const CIRCUIT_KEY = "voltspace.circuit.v1";' in SOURCE
-        writer = between(SOURCE, "function writeCircuitSettings()", "function applyCircuit")
-        assert "localStorage.setItem(" in writer
-        assert "CIRCUIT_KEY" in writer
+class TestAssignment:
+    def test_presets_and_custom_items_carry_a_circuit_id(self):
+        preset = between(
+            SOURCE, "function addPreset(preset) {",
+            "/* ------------------------------------------------------------------ load/save */",
+        )
+        assert "circuit_id: circuit.id," in preset
+        assert "circuit_id: state.circuitId," in SOURCE
+        assert "circuit_id: item.circuit_id ?? null," in SOURCE
 
-    def test_the_choice_is_restored_at_boot(self):
+    def test_the_saved_household_remembers_the_circuit(self):
+        assert "circuit_id: row.circuit_id," in SOURCE
+
+    def test_switching_the_target_circuit_is_a_free_choice(self):
+        listener = between(
+            SOURCE, '$("circuit").addEventListener("change"', '$("margin").addEventListener',
+        )
+        assert "applyCircuit(chosen);" in listener
+        assert "blocking" not in listener, "a target-circuit switch no longer reassigns appliances"
+
+    def test_old_amps_override_and_circuit_key_are_gone(self):
+        assert "ampsLimit" not in SOURCE
+        assert "ampsLimit" not in HTML
+        assert "circuitKey" not in SOURCE
+
+    def test_the_circuit_form_is_wired(self):
+        for element_id in (
+            "circuitAddToggle", "circuitEdit", "circuitDelete", "circuitForm",
+            "circName", "circAmps", "circVolts", "circMain", "circuitSave",
+            "circuitCancel", "circuitMsg", "circuitList", "wholeHouse",
+        ):
+            assert f'id="{element_id}"' in HTML, f"missing #{element_id} in index.html"
+        for listener in (
+            '$("circuitAddToggle").addEventListener',
+            '$("circuitForm").addEventListener("submit"',
+            '$("circuitDelete").addEventListener',
+        ):
+            assert listener in SOURCE
+
+
+class TestPerCircuitChecks:
+    def test_every_circuit_and_the_whole_house_come_from_the_backend(self):
+        assert "/calculate/loads" in SOURCE
+        assert "state.circuitLoads = loads.circuits;" in SOURCE
+        assert "state.wholeHouse = loads.whole_house;" in SOURCE
+        assert "renderCircuitList();" in SOURCE
+
+    def test_the_circuit_list_shows_each_verdict_and_percentage(self):
+        fn = between(SOURCE, "function renderCircuitList()", "function renderPresets()")
+        assert "circuit.meta" in fn or "circuit-meta" in fn
+        assert "verdictLabel(load.verdict)" in fn
+        assert "usage_percent_of_limit" in fn
+
+    def test_a_main_switch_is_compared_with_the_whole_house(self):
+        assert "whole.main" in SOURCE
+        assert "wholeHouse.withMain" in SOURCE
+        assert "wholeHouse.total" in SOURCE
+
+
+class TestGuestCircuits:
+    def test_guest_circuits_are_stored_in_this_browser(self):
+        assert 'const GUEST_CIRCUITS_KEY = "voltspace.circuits.v1";' in SOURCE
+        assert "function readGuestCircuits(" in SOURCE
+        assert "function writeGuestCircuits(" in SOURCE
+
+    def test_old_guest_items_get_a_default_circuit_by_voltage(self):
+        fn = between(SOURCE, "function ensureGuestHouse()", "/* ------------------------------------------------------------------ network */")
+        assert "Default circuit" in fn
+        assert "item.circuit_id = circuit.id" in fn
+        assert "writeGuestCircuits(circuits)" in fn
+
+    def test_signed_in_households_load_circuits_from_the_api(self):
+        fn = between(SOURCE, "async function loadCircuits()", "async function boot()")
+        assert 'api("/household/circuits")' in fn
+        assert "ensureGuestHouse()" in fn
+
+    def test_the_circuits_are_loaded_before_the_selector_is_built(self):
         boot = between(SOURCE, "async function boot()", "function buildPlanSelect")
-        assert "readCircuitSettings()" in boot
-        assert "state.circuitKey = savedCircuit.key" in boot
+        assert boot.index("await loadCircuits();") < boot.index("buildCircuitSelect();")
 
-    def test_the_voltage_field_defaults_to_the_circuit(self):
-        assert "$(\"cVolts\").value = String(circuitVolts());" in SOURCE
+    def test_login_and_logout_reload_the_circuits(self):
+        assert SOURCE.count("await loadCircuits();") >= 3
 
 
 class TestMessages:
-    def test_both_languages_have_the_voltage_messages(self):
-        # one definition per language (usages use t("err.…", …) without a colon)
-        assert SOURCE.count('"err.voltageAppliance":') == 2
-        assert SOURCE.count('"err.voltageCircuit":') == 2
+    def test_both_languages_have_the_new_circuit_messages(self):
+        for key in ("err.voltageAppliance", "err.noCircuit", "circuit.noData",
+                    "wholeHouse.withMain", "circuit.isMain"):
+            assert SOURCE.count(f'"{key}":') == 2, f"{key} must be defined in zh and en"

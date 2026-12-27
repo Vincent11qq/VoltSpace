@@ -30,8 +30,21 @@ def guest_store(monkeypatch, tmp_path):
                                     "appliances": [{"monthly_kwh": 162.0}]},
                     "summary": {"effective_rate_per_kwh": 2.0},
                     "recommendations": {"recommendations": []}}
-        if path == "/calculate/load":
-            return {"verdict": "near_limit", "total_power_watts": 900.0, "limit_watts": 1650.0}
+        if path == "/calculate/loads":
+            return {
+                "circuits": [
+                    {"circuit_id": 1, "name": "Room", "amps": 15, "voltage": 110,
+                     "is_main": False, "appliance_count": 1,
+                     "total_power_watts": 900.0, "limit_watts": 1650.0,
+                     "usage_percent_of_limit": 54.55, "verdict": "near_limit",
+                     "severity": "warning"},
+                ],
+                "whole_house": {
+                    "appliance_count": 1, "circuit_count": 1,
+                    "total_power_watts": 900.0,
+                    "unassigned_appliance_count": 0, "main": None,
+                },
+            }
         raise AssertionError(f"unexpected {path}")
 
     monkeypatch.setattr(app_module, "request", fake_request)

@@ -46,7 +46,9 @@ def clean_household() -> None:
 
     from app.store import ApplianceStore
 
-    ApplianceStore(TEST_DB).clear()
+    store = ApplianceStore(TEST_DB)
+    store.clear()
+    store.clear_circuits()
     yield
 
 

@@ -74,7 +74,10 @@ for (const id of ['conn','plan','month','circuit','ampsLimit','margin','presets'
                   'cQty','customCancel','outlet','status','watts','amps','bar','cost',
                   'plugged','saveAll','reload','clearAll','saveNote','sKwh','sCost',
                   'sRate','sSeason','breakdown','recs','saving','disclaimer','toast',
-                  'langToggle']) {
+                  'langToggle',
+                    'circuitAddToggle','circuitEdit','circuitDelete','circuitForm','circName',
+                    'circAmps','circVolts','circMain','circuitSave','circuitCancel',
+                    'circuitMsg','circuitList','wholeHouse']) {
   make(id);
 }
 registry.get('margin').value = '0.8';

@@ -118,6 +118,8 @@ Supabase 的完整 schema 與切換方式見 [`supabase.md`](supabase.md)。
 | `GET /appliances/presets` | 家電庫預設值 + 4 種標準迴路 + 參考費率（取代前端的寫死值） |
 | `GET/POST/PUT/DELETE /household/appliances` | 已儲存家電的 CRUD |
 | `PUT /household/appliances` | 整批覆蓋（前端「儲存全部」） |
+| `GET/POST/PUT/DELETE /household/circuits` | 每戶的電路 CRUD（`circuits` 表；第一次 GET 會自動建立依電壓分組的預設電路）|
+| `POST /calculate/loads` | 每條電路各自的負載檢查＋全屋總瓦數（總開關可選填）|
 | `POST /household/dashboard` | **一次回傳**用電量、電費、負載、建議 —— 前端只要一個請求 |
 | `web/` + `/` 路由 | 由後端直接提供網頁介面 |
 | `start.py`（在 `server/`）與專案最上層的 `run_app.bat` / `run_app.sh` | 一鍵啟動 |
@@ -133,7 +135,7 @@ Supabase 的完整 schema 與切換方式見 [`supabase.md`](supabase.md)。
 
 ```bash
 run_app.bat --check                       # 環境 + 資料檔檢查
-python -m pytest                          # 874 個測試
+python -m pytest                          # 909 個測試
 python tools/smoke_app.py                 # 完整使用流程（需伺服器在跑）
 python tools/check_desktop.py             # Flet 介面邏輯（不開視窗）
 python tools/probe_errors.py              # 51 個畸形請求，確認無 5xx
@@ -141,7 +143,7 @@ python tools/probe_errors.py              # 51 個畸形請求，確認無 5xx
 
 | 檢查 | 結果 |
 | --- | --- |
-| `pytest`（Python 3.14 與 3.12） | **874 passed** |
+| `pytest`（Python 3.14 與 3.12） | **909 passed** |
 | `smoke_app.py`（21 項端對端） | 全部通過 |
 | `check_desktop.py`（Flet 介面邏輯） | 全部通過，12 筆家電庫正常渲染 |
 | `probe_errors.py` | 無 5xx，每個 4xx 都是統一格式 |

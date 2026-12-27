@@ -120,9 +120,15 @@ class TestSignedIn:
                         "default_voltage": 110}
             if path == "/tariffs":
                 return {"plans": [], "default_plan_id": "x"}
+            if path == "/household/circuits":
+                return {"count": 1, "circuits": [
+                    {"id": 1, "name": "Room", "amps": 15, "voltage": 110,
+                     "is_main": False, "max_watts": 1650},
+                ]}
             if path == "/household/appliances":
                 return {"appliances": [{"id": 1, "name": "My AC", "power_watts": 900,
-                                        "hours_per_day": 6, "days_per_month": 30}]}
+                                        "hours_per_day": 6, "days_per_month": 30,
+                                        "circuit_id": 1}]}
             if path == "/product-recommendations":
                 return {"recommendations": []}
             if path == "/household/dashboard":
@@ -133,8 +139,10 @@ class TestSignedIn:
                     "summary": {"effective_rate_per_kwh": 2.5},
                     "recommendations": {"recommendations": []},
                 }
-            if path == "/calculate/load":
-                return {"verdict": "no_limit", "total_power_watts": 0.0, "limit_watts": None}
+            if path == "/calculate/loads":
+                return {"circuits": [], "whole_house": {
+                    "appliance_count": 1, "circuit_count": 0, "total_power_watts": 900.0,
+                    "unassigned_appliance_count": 1, "main": None}}
             raise AssertionError(f"unexpected {path}")
 
         monkeypatch.setattr(app_module, "request", fake_request)

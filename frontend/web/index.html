@@ -107,13 +107,14 @@
       <div class="card circuit">
         <div class="circuit-row">
           <label class="field">
-            <span class="label" data-i18n="circuit.label">迴路上限</span>
+            <span class="label" data-i18n="circuit.label">電路（家電加入這個電路）</span>
             <select id="circuit"></select>
           </label>
-          <label class="field">
-            <span class="label" data-i18n="circuit.custom">自訂上限 (A)</span>
-            <input id="ampsLimit" type="number" min="0.1" max="1000" step="0.1" />
-          </label>
+          <div class="row-actions circuit-actions">
+            <button id="circuitAddToggle" type="button" class="ghost-btn" data-i18n="circuit.add">＋ 新增電路</button>
+            <button id="circuitEdit" type="button" class="ghost-btn" data-i18n="circuit.edit">編輯</button>
+            <button id="circuitDelete" type="button" class="danger-btn" data-i18n="circuit.delete">刪除</button>
+          </div>
           <label class="field">
             <span class="label" data-i18n="circuit.margin">安全裕度</span>
             <select id="margin">
@@ -123,6 +124,27 @@
             </select>
           </label>
         </div>
+        <form id="circuitForm" class="custom-form" novalidate hidden>
+          <input id="circName" data-i18n-ph="circuit.name" placeholder="電路名稱（例：房間插座）" maxlength="80" />
+          <div class="row2">
+            <input id="circAmps" inputmode="decimal" data-i18n-ph="circuit.amps"
+                   placeholder="安培（例 15）" value="15" />
+            <input id="circVolts" inputmode="decimal" data-i18n-ph="circuit.volts"
+                   placeholder="電壓（110 或 220）" value="110" />
+          </div>
+          <label class="switch-line">
+            <input id="circMain" type="checkbox" />
+            <span data-i18n="circuit.isMain">全戶總開關（不分配家電，只用來比對全屋總瓦數）</span>
+          </label>
+          <p class="muted small" data-i18n="circuit.hint">每條電路各自檢查負載；全屋總瓦數可以和總開關比較。</p>
+          <div class="row2">
+            <button type="submit" id="circuitSave" class="primary" data-i18n="circuit.save">新增電路</button>
+            <button type="button" id="circuitCancel" class="ghost-btn" data-i18n="form.cancel">取消</button>
+          </div>
+          <p id="circuitMsg" class="muted small"></p>
+        </form>
+        <ul id="circuitList" class="circuit-list"></ul>
+        <p id="wholeHouse" class="muted small whole-house"></p>
         <div class="row-actions">
           <button id="saveAll" class="primary" data-i18n="actions.save">儲存我的家電</button>
           <button id="reload" class="ghost-btn" data-i18n="actions.reload">重新載入已存清單</button>

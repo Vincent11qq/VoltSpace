@@ -124,6 +124,7 @@ def _as_mapping(item: Any) -> Mapping[str, Any]:
         "voltage": getattr(item, "voltage", None),
         "quantity": getattr(item, "quantity", 1),
         "power_factor": getattr(item, "power_factor", None),
+        "circuit_id": getattr(item, "circuit_id", None),
     }
 
 
@@ -414,4 +415,162 @@ def find_overload_combinations(
             if flagged
             else "在目前輸入的電器中，沒有找到會超過上限的同時使用組合。"
         ),
+    }
+
+
+def estimate_circuit_loads(
+    circuits: Sequence[Any],
+    appliances: Sequence[Any],
+    *,
+    safety_margin: float = DEFAULT_SAFETY_MARGIN,
+    phases: int = DEFAULT_PHASES,
+) -> dict[str, Any]:
+    """Check every user circuit separately and the whole house as one total.
+
+    * Each non-main circuit only receives the appliances whose ``circuit_id`` matches it,
+      and its own amps × volts ceiling is used.
+    * The main switch (``is_main``) is compared against the sum of every appliance's
+      nameplate power: a main switch sees the whole house, regardless of which final
+      circuit each appliance is on.
+    * Appliances without a known circuit still count toward the whole-house total and are
+      reported as ``unassigned_appliance_count`` (the UI can ask the user to assign them).
+
+    Appliance voltages come from each appliance; a missing one falls back to the voltage of
+    the circuit it is on. This function only estimates: the usual disclaimer applies.
+    """
+
+    if not 0.1 <= safety_margin <= 1.0:
+        raise LoadError("safety_margin must be between 0.1 and 1.0", code="invalid_safety_margin")
+    if phases not in (1, 3):
+        raise LoadError("phases must be 1 or 3", code="invalid_phases")
+
+    def as_circuit(raw: Any) -> dict[str, Any]:
+        if isinstance(raw, Mapping):
+            return dict(raw)
+        return {
+            "id": getattr(raw, "id", None),
+            "name": getattr(raw, "name", "Circuit"),
+            "amps": getattr(raw, "amps", None),
+            "voltage": getattr(raw, "voltage", None),
+            "is_main": getattr(raw, "is_main", False),
+        }
+
+    def circuit_id_of(value: Any) -> int | None:
+        try:
+            return int(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    parsed = []
+    for raw in circuits:
+        circuit = as_circuit(raw)
+        cid = circuit_id_of(circuit.get("id"))
+        amps = float(circuit.get("amps") or 0)
+        voltage = float(circuit.get("voltage") or 0)
+        if amps <= 0:
+            raise LoadError("circuit amps must be greater than 0", code="invalid_limit")
+        if not MIN_VOLTAGE <= voltage <= MAX_VOLTAGE:
+            raise LoadError(
+                f"circuit voltage must be between {MIN_VOLTAGE} and {MAX_VOLTAGE}",
+                code="voltage_out_of_range",
+            )
+        parsed.append(
+            {
+                "id": cid,
+                "name": str(circuit.get("name") or "Circuit"),
+                "amps": amps,
+                "voltage": voltage,
+                "is_main": bool(circuit.get("is_main")),
+            }
+        )
+
+    appliance_maps = [_as_mapping(item) for item in appliances]
+    for item in appliance_maps:
+        item["circuit_id"] = circuit_id_of(item.get("circuit_id"))
+
+    assignable = [c for c in parsed if not c["is_main"]]
+    assignable_ids = {c["id"] for c in assignable if c["id"] is not None}
+
+    results: list[dict[str, Any]] = []
+    for circuit in assignable:
+        subset = [
+            a for a in appliance_maps
+            if circuit["id"] is not None and a.get("circuit_id") == circuit["id"]
+        ]
+        result = estimate_load(
+            subset,
+            voltage=circuit["voltage"],
+            load_limit_amps=circuit["amps"],
+            safety_margin=safety_margin,
+            phases=phases,
+            circuit_label=circuit["name"],
+        )
+        results.append(
+            {
+                "circuit_id": circuit["id"],
+                "name": circuit["name"],
+                "amps": circuit["amps"],
+                "voltage": circuit["voltage"],
+                "is_main": False,
+                "appliance_count": result["appliance_count"],
+                "total_power_watts": result["total_power_watts"],
+                "total_apparent_power_va": result["total_apparent_power_va"],
+                "estimated_total_current_amps": result["estimated_total_current_amps"],
+                "limit_amps": result["limit_amps"],
+                "limit_watts": result["limit_watts"],
+                "recommended_max_current_amps": result["recommended_max_current_amps"],
+                "usage_percent_of_limit": result["usage_percent_of_limit"],
+                "verdict": result["verdict"],
+                "severity": result["severity"],
+                "appliance_names": [str(a.get("name") or "appliance") for a in subset],
+            }
+        )
+
+    total_power = 0.0
+    for item in appliance_maps:
+        power = float(item.get("power_watts") or 0)
+        quantity = int(item.get("quantity") or 1)
+        total_power += power * quantity
+    total_power = round(total_power, 2)
+
+    unassigned = sum(
+        1 for item in appliance_maps
+        if item.get("circuit_id") not in assignable_ids
+    )
+
+    main = next((c for c in parsed if c["is_main"]), None)
+    main_result: dict[str, Any] | None = None
+    if main is not None:
+        limit_watts = round(main["amps"] * main["voltage"], 2)
+        threshold = limit_watts * safety_margin
+        if total_power > limit_watts:
+            verdict, severity = "over_limit", "danger"
+        elif total_power > threshold:
+            verdict, severity = "near_limit", "warning"
+        else:
+            verdict, severity = "safe", "ok"
+        main_result = {
+            "circuit_id": main["id"],
+            "name": main["name"],
+            "amps": main["amps"],
+            "voltage": main["voltage"],
+            "limit_watts": limit_watts,
+            "total_power_watts": total_power,
+            "usage_percent_of_limit": (
+                round(total_power / limit_watts * 100, 2) if limit_watts else None
+            ),
+            "verdict": verdict,
+            "severity": severity,
+        }
+
+    return {
+        "safety_margin": safety_margin,
+        "circuits": results,
+        "whole_house": {
+            "appliance_count": len(appliance_maps),
+            "circuit_count": len(assignable),
+            "total_power_watts": total_power,
+            "unassigned_appliance_count": unassigned,
+            "main": main_result,
+        },
     }

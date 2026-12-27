@@ -43,7 +43,10 @@ APPLIANCE_FIELDS = (
     "power_factor",
     "extra_hours",
     "overrides",
+    "circuit_id",
 )
+
+CIRCUIT_FIELDS = ("name", "amps", "voltage", "is_main")
 
 # Applied when the caller omits a field. These mirror ``ApplianceIn``'s defaults so a
 # record that is valid for the API is also valid for the database.
@@ -55,9 +58,10 @@ FIELD_DEFAULTS: dict[str, Any] = {
     "quantity": 1,
     "extra_hours": 0.0,
     "overrides": [],
+    "circuit_id": None,
 }
 
-_INTEGER_FIELDS = frozenset({"days_per_month", "quantity"})
+_INTEGER_FIELDS = frozenset({"days_per_month", "quantity", "circuit_id"})
 _FLOAT_FIELDS = frozenset({"power_watts", "hours_per_day", "voltage", "power_factor", "extra_hours"})
 # Stored as JSON text: SQLite has no array type, and the shape is a short list.
 _JSON_FIELDS = frozenset({"overrides"})
@@ -75,6 +79,18 @@ CREATE TABLE IF NOT EXISTS appliances (
     power_factor  REAL,
     extra_hours   REAL    NOT NULL DEFAULT 0,
     overrides     TEXT    NOT NULL DEFAULT '[]',
+    circuit_id    INTEGER,
+    household_id  TEXT,
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS circuits (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT    NOT NULL,
+    amps          REAL    NOT NULL,
+    voltage       REAL    NOT NULL,
+    is_main       INTEGER NOT NULL DEFAULT 0,
     household_id  TEXT,
     created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
@@ -152,6 +168,29 @@ def normalise_appliance(appliance: dict[str, Any]) -> dict[str, Any]:
     if row.get("hours_per_day") is None:
         raise StoreError("hours_per_day is required")
     return row
+
+
+def normalise_circuit(circuit: dict[str, Any]) -> dict[str, Any]:
+    """Validate/coerce one circuit row. ``is_main`` is stored as 0/1 in SQLite."""
+
+    name = str(circuit.get("name") or "").strip()
+    if not name:
+        raise ValueError("circuit name is required")
+    try:
+        amps = float(circuit.get("amps"))
+        voltage = float(circuit.get("voltage"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("circuit amps and voltage must be numbers") from exc
+    if amps <= 0:
+        raise ValueError("circuit amps must be greater than 0")
+    if not 0 < voltage <= 1000:
+        raise ValueError("circuit voltage must be between 1 and 1000 V")
+    return {
+        "name": name,
+        "amps": amps,
+        "voltage": voltage,
+        "is_main": 1 if circuit.get("is_main") else 0,
+    }
 
 
 class ApplianceStore:
@@ -289,11 +328,100 @@ class ApplianceStore:
         with self._lock, self._connect() as connection:
             connection.execute(f"DELETE FROM appliances WHERE {where}", args)
 
+    # --- circuits ----------------------------------------------------------
+    def list_circuits(self) -> list[dict[str, Any]]:
+        where, args = self._where()
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM circuits WHERE {where} ORDER BY id", args
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_circuit(self, circuit_id: int) -> dict[str, Any] | None:
+        where, args = self._where()
+        with self._connect() as connection:
+            row = connection.execute(
+                f"SELECT * FROM circuits WHERE id = ? AND {where}", (circuit_id, *args)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def add_circuit(self, circuit: dict[str, Any]) -> dict[str, Any]:
+        row = normalise_circuit(circuit)
+        where, args = self._where()
+        with self._lock, self._connect() as connection:
+            if row["is_main"]:
+                connection.execute(
+                    f"UPDATE circuits SET is_main = 0 WHERE {where}", args
+                )
+            cursor = connection.execute(
+                "INSERT INTO circuits (name, amps, voltage, is_main, household_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [row[field] for field in CIRCUIT_FIELDS] + [self.household_id],
+            )
+            stored = connection.execute(
+                "SELECT * FROM circuits WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return dict(stored)
+
+    def update_circuit(self, circuit_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+        fields = [field for field in CIRCUIT_FIELDS if field in changes]
+        if not fields:
+            return self.get_circuit(circuit_id)
+        # Coerce each provided field on its own so a partial update stays partial.
+        values: list[Any] = []
+        for field in fields:
+            value = changes[field]
+            if field == "name":
+                value = str(value).strip()
+                if not value:
+                    raise ValueError("circuit name is required")
+            elif field == "amps":
+                value = float(value)
+                if value <= 0:
+                    raise ValueError("circuit amps must be greater than 0")
+            elif field == "voltage":
+                value = float(value)
+                if not 0 < value <= 1000:
+                    raise ValueError("circuit voltage must be between 1 and 1000 V")
+            elif field == "is_main":
+                value = 1 if value else 0
+            values.append(value)
+        assignments = ", ".join(f"{field} = ?" for field in fields)
+        where, args = self._where()
+        with self._lock, self._connect() as connection:
+            if "is_main" in fields and changes.get("is_main"):
+                connection.execute(
+                    f"UPDATE circuits SET is_main = 0 WHERE {where} AND id != ?", (*args, circuit_id)
+                )
+            connection.execute(
+                f"UPDATE circuits SET {assignments}, updated_at = datetime('now') "
+                f"WHERE id = ? AND {where}",
+                [*values, circuit_id, *args],
+            )
+            row = connection.execute(
+                f"SELECT * FROM circuits WHERE id = ? AND {where}", (circuit_id, *args)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_circuit(self, circuit_id: int) -> bool:
+        where, args = self._where()
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                f"DELETE FROM circuits WHERE id = ? AND {where}", (circuit_id, *args)
+            )
+        return cursor.rowcount > 0
+
+    def clear_circuits(self) -> None:
+        where, args = self._where()
+        with self._lock, self._connect() as connection:
+            connection.execute(f"DELETE FROM circuits WHERE {where}", args)
+
 
 _MIGRATIONS = {
     "extra_hours": "ALTER TABLE appliances ADD COLUMN extra_hours REAL NOT NULL DEFAULT 0",
     "overrides": "ALTER TABLE appliances ADD COLUMN overrides TEXT NOT NULL DEFAULT '[]'",
     "household_id": "ALTER TABLE appliances ADD COLUMN household_id TEXT",
+    "circuit_id": "ALTER TABLE appliances ADD COLUMN circuit_id INTEGER",
 }
 
 
@@ -325,6 +453,7 @@ def to_api_appliance(row: dict[str, Any]) -> dict[str, Any]:
         "power_factor": row.get("power_factor"),
         "extra_hours": row.get("extra_hours") or 0.0,
         "overrides": _decode_overrides(row.get("overrides")),
+        "circuit_id": row.get("circuit_id"),
     }
 
 

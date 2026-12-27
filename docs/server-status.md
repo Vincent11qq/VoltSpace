@@ -16,9 +16,9 @@
 | 項目 | 數字 |
 | --- | --- |
 | 應用程式碼 | 18 個模組（含 3 個套件 `__init__`）|
-| 測試程式碼 | 41 個檔案 |
-| API 路由 | **22 條**（21 個 JSON 端點 + 1 個網頁介面）|
-| 測試 | **874 個**，全數通過（Python 3.12 與 3.14）|
+| 測試程式碼 | 42 個檔案 |
+| API 路由 | **27 條**（26 個 JSON 端點 + 1 個網頁介面）|
+| 測試 | **909 個**，全數通過（Python 3.12 與 3.14）|
 | 開發工具 | 21 支腳本 |
 | 電價方案 | 3 種（台電累進、時間電價、租屋單一費率） |
 | 家電參考資料 | 12 種（含典型功率、電壓、使用時數、建議規則） |
@@ -104,7 +104,7 @@
 
   全部錯誤碼只有 4 個：`validation_error`、`invalid_value`、`appliance_not_found`、
   `storage_error`，前端可以據此安全地分流。
-- **pytest** 874 個測試，涵蓋計算函式與 API
+- **pytest** 909 個測試，涵蓋計算函式與 API
 - **API 使用說明**：`README.md` 有每個端點的 curl 範例與完整回應；
   `docs/openapi.json` 可直接匯入 Postman
 - **啟動即驗證資料檔**：電價或家電資料有錯，伺服器直接拒絕啟動
@@ -169,7 +169,7 @@
 
 ---
 
-## 4. API 一覽（22 條路由）
+## 4. API 一覽（27 條路由）
 
 ### 計算（無狀態，純函式）
 
@@ -178,6 +178,7 @@
 | POST | `/calculate/consumption` | 計算單一或多個家電的每月用電量 |
 | POST | `/calculate/cost` | 估算電費（級距／季節／帳單期間） |
 | POST | `/calculate/load` | 估算電流並比較負載上限 |
+| POST | `/calculate/loads` | 每條電路各自檢查＋全屋總瓦數（總開關可選填）|
 
 ### 建議與模擬
 
@@ -197,6 +198,10 @@
 | DELETE | `/household/appliances/{id}` | 刪除 |
 | PUT | `/household/appliances` | 整批覆蓋 |
 | POST | `/household/dashboard` | 一次取得儀表板全部數字 |
+| GET | `/household/circuits` | 取得這戶的電路（第一次自動建立預設電路）|
+| POST | `/household/circuits` | 新增電路（名稱、安培、電壓；可設總開關）|
+| PUT | `/household/circuits/{id}` | 修改電路（有家電時不可改電壓或改為總開關）|
+| DELETE | `/household/circuits/{id}` | 刪除電路（有家電時拒絕）|
 | POST | `/auth/register` | 建立帳號（email + 密碼），回傳 Bearer token 與該帳號的 household_id |
 | POST | `/auth/login` | 登入，回傳 token |
 | GET | `/auth/me` | 目前 token 對應的帳號（未登入為 401）|
@@ -229,16 +234,17 @@ server/
 │   ├── calculators/            ← 純計算，完全不 import FastAPI 或資料庫
 │   │   ├── consumption.py      用電量 + 輸入驗證
 │   │   ├── electricity_bill.py 電費（級距／時間電價／單一費率）
-│   │   └── load_estimator.py   電流與負載（含 limit_watts）
+│   │   └── load_estimator.py   電流與負載（含 limit_watts、多電路／全屋總量）
 │   ├── services/               ← 規則與資料整合
 │   │   ├── recommendations.py  規則式建議（中英雙語）
 │   │   └── simulation.py       情境模擬
 │   └── data/
 │       ├── tariffs.json        3 種電價方案
 │       └── appliances.json     12 種家電 + 10 條規則 + 替代機種
-├── tests/                      41 個檔案、874 個測試（第 7 節）
+├── tests/                      42 個檔案、909 個測試（第 7 節）
 ├── tools/                      21 支腳本（第 8 節）
-├── db/schema.sql               Supabase/PostgreSQL schema
+├── db/schema.sql               Supabase/PostgreSQL schema（含 circuits 表）
+├── db/add-circuits.sql         既有 Supabase 專案加電路（一次性）
 ├── docs/                       OpenAPI、整合說明、Supabase 說明、審查紀錄
 ├── start.py                    一鍵啟動（自行偵測 Python，無寫死路徑）
 └── web/ , desktop/             前端（Member A 的部分，由後端提供）
@@ -284,7 +290,7 @@ server/
 
 ---
 
-## 7. 測試（874 個）
+## 7. 測試（909 個）
 
 | 測試檔 | 數量 | 涵蓋 |
 | --- | --- | --- |
@@ -308,8 +314,9 @@ server/
 | `test_mobile.py` | 6 | 手機路徑：Flet 開成網頁、只綁 0.0.0.0、只開一個埠、flet-web 安裝提示 |
 | `test_product_recommendations.py` | 7 | 產品建議：費率取自電價表（不得寫死）、與 `/calculate/cost` 一致、型錄壞掉不影響其他功能 |
 | `test_desktop_app.py` | 26 | 桌面版的資料層：API 對應、verdict 用語、金額分攤、離線時不崩潰、不得再寫死費率 |
+| `test_circuits.py` | 17 | 電路 CRUD、舊家電自動歸電路、電壓檢查、多電路負載與全屋總數 |
 
-合計 **641**。
+以上列出的檔案共 **715** 個；全部測試檔共 **909** 個。
 
 > Supabase 那三支**不會**連到線上專案：`conftest.py` 會強制 `VOLTSPACE_STORAGE=local`
 > 並清掉 Supabase 環境變數。這個保護是被一次真實意外逼出來的 —— 測試曾經寫入
@@ -359,8 +366,8 @@ server/
 
 | 算法 | 目前 |
 | --- | --- |
-| 含測試與工具 | **90%** |
-| 只算產品程式碼（`server/` 不含 tests/tools）| **79%** |
+| 含測試與工具 | **89%** |
+| 只算產品程式碼（`server/` 不含 tests/tools）| **78%** |
 
 非 Python 的部分主要是前端的 `app.js` / `app.css` / `index.html`。
 **要報哪一個，先跟助教確認計算規則** —— 範例簡報上寫的是

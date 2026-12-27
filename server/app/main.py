@@ -48,7 +48,12 @@ from .calculators.electricity_bill import (
     list_plans,
     load_tariffs,
 )
-from .calculators.load_estimator import LoadError, estimate_load, find_overload_combinations
+from .calculators.load_estimator import (
+    LoadError,
+    estimate_circuit_loads,
+    estimate_load,
+    find_overload_combinations,
+)
 from .data_check import DataIntegrityError, validate_all
 from .schemas import (
     ApplianceCreateRequest,
@@ -61,8 +66,14 @@ from .schemas import (
     DashboardResponse,
     ErrorResponse,
     HealthResponse,
+    CircuitIn,
+    CircuitList,
+    CircuitOut,
+    CircuitUpdateRequest,
     HouseholdReplaceRequest,
     LoadRequest,
+    MultiLoadRequest,
+    MultiLoadResponse,
     LoadResponse,
     PresetsResponse,
     RecommendationRequest,
@@ -236,7 +247,8 @@ async def store_error_handler(request: Request, exc: StoreError) -> JSONResponse
     # A missing appliance is a client error; a genuine database failure is a server error.
     message = str(exc)
     if "not found" in message:
-        return _calculation_error(404, "appliance_not_found", message)
+        code = "circuit_not_found" if "circuit" in message else "appliance_not_found"
+        return _calculation_error(404, code, message)
     return _calculation_error(500, "storage_error", message)
 
 
@@ -812,6 +824,85 @@ async def auth_me(request: Request):
     return {"user": public_account(_require_account(request))}
 
 
+DEFAULT_CIRCUIT_AMPS = 15.0
+DEFAULT_CIRCUIT_VOLTAGE = 110.0
+
+
+def _ensure_circuits(store) -> list[dict[str, Any]]:
+    """The household's circuits, creating sensible defaults the first time.
+
+    Older households predate circuits. Their appliances are grouped by voltage and each
+    group gets a 15 A default circuit, so no saved appliance loses its home. A household
+    with no appliances gets one 110 V / 15 A default circuit.
+    """
+
+    circuits = store.list_circuits()
+    if circuits:
+        return circuits
+
+    rows = store.list_appliances()
+    if not rows:
+        store.add_circuit(
+            {
+                "name": "Default circuit",
+                "amps": DEFAULT_CIRCUIT_AMPS,
+                "voltage": DEFAULT_CIRCUIT_VOLTAGE,
+                "is_main": False,
+            }
+        )
+        return store.list_circuits()
+
+    groups: dict[float, list[dict[str, Any]]] = {}
+    for row in rows:
+        voltage = float(row["voltage"]) if row.get("voltage") else DEFAULT_CIRCUIT_VOLTAGE
+        groups.setdefault(voltage, []).append(row)
+
+    for voltage, group in groups.items():
+        circuit = store.add_circuit(
+            {
+                "name": "Default circuit" if len(groups) == 1 else f"Default circuit {voltage:g} V",
+                "amps": DEFAULT_CIRCUIT_AMPS,
+                "voltage": voltage,
+                "is_main": False,
+            }
+        )
+        for row in group:
+            store.update_appliance(row["id"], {"circuit_id": circuit["id"]})
+    return store.list_circuits()
+
+
+def _apply_circuit(store, appliance: dict[str, Any]) -> dict[str, Any]:
+    """Check an appliance's circuit and fill its voltage from the circuit when missing.
+
+    Raises:
+        StoreError: the circuit id does not exist in this household.
+        ValueError:  the main switch was chosen as a home for an appliance, or the stated
+                     voltage does not match the circuit's voltage.
+    """
+
+    circuit_id = appliance.get("circuit_id")
+    if circuit_id is None:
+        return appliance
+    circuit = store.get_circuit(int(circuit_id))
+    if circuit is None:
+        raise StoreError(f"circuit {circuit_id} not found")
+    if circuit.get("is_main"):
+        raise ValueError(
+            f"circuit {circuit['name']!r} is the main switch and cannot hold appliances; "
+            "assign this appliance to one of its circuits"
+        )
+    circuit_voltage = float(circuit["voltage"])
+    stated = appliance.get("voltage")
+    if stated is None:
+        appliance["voltage"] = circuit_voltage
+    elif abs(float(stated) - circuit_voltage) > 0.01:
+        raise ValueError(
+            f"appliance voltage {float(stated):g} V does not match circuit "
+            f"{circuit['name']!r} ({circuit_voltage:g} V)"
+        )
+    return appliance
+
+
 def _saved_list(store: ApplianceStore) -> SavedApplianceList:
     rows = store.list_appliances()
     appliances = [SavedAppliance.from_row(row) for row in rows]
@@ -851,8 +942,10 @@ async def add_saved_appliance(
     # Validate with the same domain rules the calculators use before persisting, so an
     # impossible appliance can never reach the database.
     appliance = payload.appliance.model_dump()
+    store = _store(request)
+    _apply_circuit(store, appliance)
     calculate_consumption([appliance])
-    row = _store(request).add_appliance(appliance)
+    row = store.add_appliance(appliance)
     return SavedAppliance.from_row(row)
 
 
@@ -867,12 +960,17 @@ async def update_saved_appliance(
     request: Request, appliance_id: int, payload: ApplianceUpdateRequest
 ) -> SavedAppliance:
     changes = payload.model_dump(exclude_none=True)
-    existing = _store(request).get_appliance(appliance_id)
+    store = _store(request)
+    existing = store.get_appliance(appliance_id)
     if existing is None:
         raise StoreError(f"appliance {appliance_id} not found")
+    merged = {**existing, **changes}
+    _apply_circuit(store, merged)
+    if merged.get("voltage") != existing.get("voltage"):
+        changes["voltage"] = merged.get("voltage")
     # Validate the merged record with the domain rules before writing anything.
-    calculate_consumption([to_api_appliance({**existing, **changes})])
-    row = _store(request).update_appliance(appliance_id, changes)
+    calculate_consumption([to_api_appliance(merged)])
+    row = store.update_appliance(appliance_id, changes)
     if row is None:
         raise StoreError(f"appliance {appliance_id} not found")
     return SavedAppliance.from_row(row)
@@ -901,11 +999,125 @@ async def replace_saved_appliances(
     request: Request, payload: HouseholdReplaceRequest
 ) -> SavedApplianceList:
     appliances = [item.model_dump() for item in payload.appliances]
+    store = _store(request)
+    for appliance in appliances:
+        _apply_circuit(store, appliance)
     if appliances:
         calculate_consumption(appliances)
-    store = _store(request)
     store.replace_appliances(appliances)
     return _saved_list(store)
+
+
+
+
+# --- circuits ----------------------------------------------------------------
+
+
+@app.get(
+    "/household/circuits",
+    response_model=CircuitList,
+    tags=["household"],
+    summary="取得這戶的電路（第一次使用會自動建立預設電路）",
+)
+async def list_household_circuits(request: Request) -> CircuitList:
+    circuits = _ensure_circuits(_store(request))
+    return CircuitList(count=len(circuits), circuits=[CircuitOut.from_row(row) for row in circuits])
+
+
+@app.post(
+    "/household/circuits",
+    response_model=CircuitOut,
+    status_code=201,
+    tags=["household"],
+    summary="新增一條電路（名稱、安培、電壓；可設為全戶總開關）",
+    responses=CALCULATION_ERROR_RESPONSES,
+)
+async def add_household_circuit(request: Request, payload: CircuitIn) -> CircuitOut:
+    row = _store(request).add_circuit(payload.model_dump())
+    return CircuitOut.from_row(row)
+
+
+@app.put(
+    "/household/circuits/{circuit_id}",
+    response_model=CircuitOut,
+    tags=["household"],
+    summary="修改一條電路（安培可改；有家電時不可改電壓、不可改為總開關）",
+    responses=CALCULATION_ERROR_RESPONSES,
+)
+async def update_household_circuit(
+    request: Request, circuit_id: int, payload: CircuitUpdateRequest
+) -> CircuitOut:
+    store = _store(request)
+    existing = store.get_circuit(circuit_id)
+    if existing is None:
+        raise StoreError(f"circuit {circuit_id} not found")
+    changes = payload.model_dump(exclude_none=True)
+
+    assigned = [
+        row for row in store.list_appliances()
+        if int(row.get("circuit_id") or 0) == circuit_id
+    ]
+    if (
+        "voltage" in changes
+        and assigned
+        and abs(float(changes["voltage"]) - float(existing["voltage"])) > 0.01
+    ):
+        raise ValueError(
+            f"cannot change the voltage of {existing['name']!r} while "
+            f"{len(assigned)} appliance(s) are on it; move them first"
+        )
+    if changes.get("is_main") and assigned:
+        raise ValueError(
+            f"cannot make {existing['name']!r} the main switch while "
+            f"{len(assigned)} appliance(s) are on it; move them first"
+        )
+
+    row = store.update_circuit(circuit_id, changes)
+    if row is None:
+        raise StoreError(f"circuit {circuit_id} not found")
+    return CircuitOut.from_row(row)
+
+
+@app.delete(
+    "/household/circuits/{circuit_id}",
+    tags=["household"],
+    summary="刪除一條電路（還有家電在這條電路上時會拒絕）",
+    responses=CALCULATION_ERROR_RESPONSES,
+)
+async def delete_household_circuit(request: Request, circuit_id: int) -> dict[str, Any]:
+    store = _store(request)
+    existing = store.get_circuit(circuit_id)
+    if existing is None:
+        raise StoreError(f"circuit {circuit_id} not found")
+    assigned = [
+        row for row in store.list_appliances()
+        if int(row.get("circuit_id") or 0) == circuit_id
+    ]
+    if assigned:
+        raise ValueError(
+            f"circuit {existing['name']!r} still has {len(assigned)} appliance(s); "
+            "move them to another circuit first"
+        )
+    if not store.delete_circuit(circuit_id):
+        raise StoreError(f"circuit {circuit_id} not found")
+    return {"deleted": True, "circuit_id": circuit_id}
+
+
+@app.post(
+    "/calculate/loads",
+    response_model=MultiLoadResponse,
+    tags=["calculations"],
+    summary="每條電路各自的負載檢查＋全屋總瓦數（總開關可選填）",
+    responses=CALCULATION_ERROR_RESPONSES,
+)
+async def calculate_circuit_loads_endpoint(payload: MultiLoadRequest) -> MultiLoadResponse:
+    result = estimate_circuit_loads(
+        [circuit.model_dump() for circuit in payload.circuits],
+        [appliance.model_dump() for appliance in payload.appliances],
+        safety_margin=payload.safety_margin,
+        phases=payload.phases,
+    )
+    return MultiLoadResponse(**result)
 
 
 @app.post(
@@ -1090,6 +1302,7 @@ async def api_index() -> dict[str, Any]:
             "POST /calculate/consumption",
             "POST /calculate/cost",
             "POST /calculate/load",
+            "POST /calculate/loads",
             "POST /recommendations",
             "POST /simulate",
             "GET  /tariffs",
@@ -1101,6 +1314,10 @@ async def api_index() -> dict[str, Any]:
             "DELETE /household/appliances/{id}",
             "PUT  /household/appliances",
             "POST /household/dashboard",
+            "GET  /household/circuits",
+            "POST /household/circuits",
+            "PUT  /household/circuits/{id}",
+            "DELETE /household/circuits/{id}",
             "GET  /health",
         ],
     }

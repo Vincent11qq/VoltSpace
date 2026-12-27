@@ -71,7 +71,7 @@ API = os.environ.get("VOLTSPACE_API", "http://127.0.0.1:8000").rstrip("/")
 CLIENT = {"prefs": None, "page": None}
 GUEST_KEY = "voltspace.guest.v1"
 TOKEN_KEY = "voltspace.token.v1"
-CIRCUIT_KEY = "voltspace.circuit.v1"
+GUEST_CIRCUITS_KEY = "voltspace.circuits.v1"
 
 
 def _persist_token(store):
@@ -99,55 +99,36 @@ def _persist_token(store):
 
 
 async def _restore_session(app):
-    """Read this browser's token and circuit settings, then the guest list if signed out."""
+    """Read this browser's token, then the guest list if signed out."""
 
     prefs = CLIENT.get("prefs")
     token = None
-    circuit = None
     if prefs is not None:
         try:
             token = await prefs.get(TOKEN_KEY)
         except Exception:
             token = None
-        try:
-            circuit = await prefs.get(CIRCUIT_KEY)
-        except Exception:
-            circuit = None
-    changed = False
-    if circuit:
-        try:
-            saved = json.loads(circuit)
-            amps = float(saved.get("amps") or 0)
-            volts = float(saved.get("volts") or 0)
-            if 1 <= amps <= 200 and 1 <= volts <= 500:
-                app.store.st["amps"], app.store.st["volts"] = amps, volts
-                changed = True
-        except (TypeError, ValueError, AttributeError):
-            pass
     if token:
         app.store.token = str(token)
-        changed = True
-    if changed:
         app.store.reload()
         app.rebuild()
     await _load_guest(app)
 
 
-def _persist_circuit(store):
-    """Remember Settings -> Breaker / Voltage in this browser (Flet web: localStorage)."""
+def _guest_prefs_write(store, items, circuits):
+    """Write the guest list + circuits to this browser's storage (best effort)."""
 
     prefs = CLIENT.get("prefs")
     page = CLIENT.get("page")
     if prefs is None or page is None:
         return
-    payload = json.dumps({
-        "amps": float(store.st.get("amps") or 0),
-        "volts": float(store.st.get("volts") or 0),
-    })
+    items_payload = json.dumps(items, ensure_ascii=False)
+    circuits_payload = json.dumps(circuits, ensure_ascii=False)
 
     async def _write():
         try:
-            await prefs.set(CIRCUIT_KEY, payload)
+            await prefs.set(GUEST_KEY, items_payload)
+            await prefs.set(GUEST_CIRCUITS_KEY, circuits_payload)
         except Exception:
             pass
 
@@ -155,32 +136,74 @@ def _persist_circuit(store):
         page.run_task(_write)
     except Exception:
         pass
+
+
+def _persist_guest_circuits(store):
+    """Remember only the guest circuits in this browser."""
+
+    items = [{k: v for k, v in a.items() if k != "kwh"} for a in store.st["appliances"]]
+    _guest_prefs_write(store, items, store.st.get("circuits") or [])
+
+
+def ensure_guest_circuits(items, circuits):
+    """Keep a guest's browser items and circuits consistent (same rule as the backend).
+
+    Old visitors saved appliances with no circuit at all: those are grouped by voltage
+    (15 A each). A visitor with no data gets one 110 V / 15 A circuit.
+    """
+
+    circuits = [
+        dict(c) for c in (circuits or [])
+        if isinstance(c, dict) and c.get("id") is not None
+    ]
+    items = [dict(a) for a in (items or []) if isinstance(a, dict)]
+    next_id = max((int(c.get("id") or 0) for c in circuits), default=0) + 1
+
+    def selectable():
+        return [c for c in circuits if not c.get("is_main")]
+
+    def new_circuit(name, amps, voltage):
+        nonlocal next_id
+        circuit = {
+            "id": next_id, "name": name, "amps": float(amps),
+            "voltage": float(voltage), "is_main": False,
+        }
+        next_id += 1
+        circuits.append(circuit)
+        return circuit
+
+    if not selectable():
+        voltages = sorted({float(a.get("voltage") or 110) for a in items})
+        if not circuits:
+            values = voltages or [110.0]
+            for voltage in values:
+                name = "Default circuit" if len(values) == 1 else f"Default circuit {voltage:g} V"
+                new_circuit(name, 15, voltage)
+        else:
+            new_circuit("Default circuit", 15, 110)
+
+    for item in items:
+        voltage = float(item.get("voltage") or 110)
+        circuit = next((c for c in selectable() if c.get("id") == item.get("circuit_id")), None)
+        if circuit is None or abs(float(circuit.get("voltage") or 0) - voltage) > 0.01:
+            circuit = next(
+                (c for c in selectable() if abs(float(c.get("voltage") or 0) - voltage) < 0.01),
+                None,
+            ) or new_circuit(f"Default circuit {voltage:g} V", 15, voltage)
+        item["circuit_id"] = circuit["id"]
+        item["voltage"] = float(circuit["voltage"])
+    return items, circuits
 
 
 def _persist_guest(store):
-    """Write the guest list to this browser only - no server call."""
+    """Write the guest list (and its circuits) to this browser only - no server call."""
 
-    prefs = CLIENT.get("prefs")
-    page = CLIENT.get("page")
-    if prefs is None or page is None:
-        return
     items = [{k: v for k, v in a.items() if k != "kwh"} for a in store.st["appliances"]]
-    payload = json.dumps(items, ensure_ascii=False)
-
-    async def _write():
-        try:
-            await prefs.set(GUEST_KEY, payload)
-        except Exception:
-            pass
-
-    try:
-        page.run_task(_write)
-    except Exception:
-        pass
+    _guest_prefs_write(store, items, store.st.get("circuits") or [])
 
 
 async def _load_guest(app):
-    """Restore the browser-local guest list at start (signed-out users only)."""
+    """Restore the browser-local guest circuits and list at start (signed-out users only)."""
 
     if app.store.token:
         return
@@ -189,18 +212,51 @@ async def _load_guest(app):
         return
     try:
         raw = await prefs.get(GUEST_KEY)
+        raw_circuits = await prefs.get(GUEST_CIRCUITS_KEY)
     except Exception:
         return
-    if not raw:
-        return
-    try:
-        items = json.loads(raw)
-    except ValueError:
-        return
-    if isinstance(items, list) and items:
-        app.store.st["appliances"] = items
+    items = []
+    circuits = []
+    for text, kind in ((raw, "items"), (raw_circuits, "circuits")):
+        if not text:
+            continue
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(parsed, list):
+            if kind == "items":
+                items = parsed
+            else:
+                circuits = parsed
+
+    items, circuits = ensure_guest_circuits(items, circuits)
+    if raw or raw_circuits:
+        # Old items had no circuit (or the list was normalised): write the migration back.
+        prefs_payload = json.dumps([
+            {k: v for k, v in a.items() if k != "kwh"} for a in items
+        ], ensure_ascii=False)
+        circuits_payload = json.dumps(circuits, ensure_ascii=False)
+        page = CLIENT.get("page")
+        if page is not None:
+            async def _write():
+                try:
+                    await prefs.set(GUEST_KEY, prefs_payload)
+                    await prefs.set(GUEST_CIRCUITS_KEY, circuits_payload)
+                except Exception:
+                    pass
+            try:
+                page.run_task(_write)
+            except Exception:
+                pass
+
+    app.store.st["circuits"] = circuits
+    app.store.st["appliances"] = items
+    if items:
         app.store._recalculate()
-        app.rebuild()
+    # Even an empty guest has a default circuit now, so redraw to show the circuit list and
+    # the whole-house line.
+    app.rebuild()
 
 
 def _logout(app):
@@ -208,6 +264,7 @@ def _logout(app):
 
     app.store.store_token("")
     app.store.st["appliances"] = []
+    app.store.st["circuits"] = []
     app.store.reload()
     app.history.clear()
     app.go("home")
@@ -439,6 +496,9 @@ def product_tips(st):
 def default_state():
     return {
         "appliances": [],
+        "circuits": [],
+        "circuit_loads": [],
+        "whole_house": {},
         "amps": 15.0,
         "volts": 110.0,
         "plan_id": None,
@@ -478,6 +538,8 @@ def to_api(a):
     # voltage, which made a 220 V air conditioner look like a 110 V one (twice the current).
     if a.get("voltage"):
         payload["voltage"] = float(a["voltage"])
+    if a.get("circuit_id"):
+        payload["circuit_id"] = int(a["circuit_id"])
     return payload
 
 
@@ -495,8 +557,8 @@ def voltage_mismatch(appliance_volts, circuit_volts):
         return None
     return (
         f"{appliance:g} V is not the circuit voltage ({circuit:g} V). "
-        "This appliance can't be added. Change Circuit voltage in Settings first if it "
-        f"runs on its own {appliance:g} V circuit."
+        "This appliance can't be added to that circuit. Pick a circuit with "
+        f"{appliance:g} V, or add one in Settings -> Circuits first."
     )
 
 
@@ -614,6 +676,14 @@ class Store:
                 tariffs = cached.get("tariffs")
                 st["error"] = st["error"] or str(error)
 
+        circuits = None
+        if self.token:
+            try:
+                circuits = request("/household/circuits", token=self.token).get("circuits") or []
+            except ApiError as error:
+                circuits = []
+                st["error"] = st["error"] or str(error)
+
         saved = None
         if self.token:
             try:
@@ -662,6 +732,7 @@ class Store:
                     "hours": row["hours_per_day"],
                     "days": row["days_per_month"],
                     "voltage": row.get("voltage"),
+                    "circuit_id": row.get("circuit_id"),
                     "on": self.prefs.get(str(row["name"]).lower(), {}).get("on", True),
                     "extra_hours": row.get("extra_hours") or 0.0,
                     "overrides": row.get("overrides") or [],
@@ -669,19 +740,30 @@ class Store:
                 }
                 for row in saved["appliances"]
             ]
+        if circuits is not None:
+            st["circuits"] = circuits
         self._recalculate()
 
     def _recalculate(self):
-        """One dashboard call for usage/bill/advice, one load call for the circuit."""
+        """One dashboard call for usage/bill/advice, one multi-circuit load call."""
+
         st = self.st
         if not st["appliances"]:
             st["bill"], st["total_kwh"], st["load"], st["recs"], st["rate"] = 0.0, 0.0, {}, [], None
             st["products"] = []
+            st["circuit_loads"] = []
+            st["whole_house"] = {}
             return
+        circuits = [
+            c for c in (st.get("circuits") or []) if c.get("id") is not None
+        ]
+        first = next((c for c in circuits if not c.get("is_main")), None) or (
+            circuits[0] if circuits else None
+        )
         payload = {
             "appliances": [to_api(a) for a in st["appliances"]],
-            "load_limit_amps": st["amps"],
-            "voltage": st["volts"],
+            "load_limit_amps": float(first.get("amps") or 15.0) if first else float(st.get("amps") or 15.0),
+            "voltage": float(first.get("voltage") or 110.0) if first else float(st.get("volts") or 110.0),
             "safety_margin": 0.8,
             "include_recommendations": True,
             "max_recommendations": 6,
@@ -691,14 +773,22 @@ class Store:
         try:
             dash = request("/household/dashboard", method="POST", payload=payload, token=self.token)
             marked = [to_api(a) for a in st["appliances"] if a.get("on")]
-            load = request(
-                "/calculate/load",
+            loads = request(
+                "/calculate/loads",
                 method="POST",
                 token=self.token,
                 payload={
+                    "circuits": [
+                        {
+                            "id": c.get("id"),
+                            "name": c.get("name") or "Circuit",
+                            "amps": float(c.get("amps") or 0),
+                            "voltage": float(c.get("voltage") or 0),
+                            "is_main": bool(c.get("is_main")),
+                        }
+                        for c in circuits
+                    ],
                     "appliances": marked or [to_api(a) for a in st["appliances"]],
-                    "voltage": st["volts"],
-                    "load_limit_amps": st["amps"],
                     "safety_margin": 0.8,
                 },
             )
@@ -712,7 +802,18 @@ class Store:
         st["rate"] = dash["summary"].get("effective_rate_per_kwh")
         for appliance, row in zip(st["appliances"], dash["consumption"]["appliances"]):
             appliance["kwh"] = row["monthly_kwh"]
-        st["load"] = load
+        st["circuit_loads"] = loads.get("circuits") or []
+        st["whole_house"] = loads.get("whole_house") or {}
+        # Home's big figure: the main switch if one is set, otherwise the circuit nearest
+        # its limit. The whole-house total is shown as its own line.
+        main = (st["whole_house"] or {}).get("main")
+        if main:
+            st["load"] = main
+        else:
+            ranked = [c for c in st["circuit_loads"] if c.get("appliance_count")]
+            st["load"] = max(
+                ranked, key=lambda c: c.get("usage_percent_of_limit") or 0.0, default={}
+            )
         st["recs"] = (dash.get("recommendations") or {}).get("recommendations") or []
         record_safety(st)
         # Product advice is only shown on the Suggestion screen; fetching it here made
@@ -764,20 +865,34 @@ class Store:
         return True
 
     def load_sample(self):
-        # A household is checked as one circuit: only presets matching the circuit voltage
-        # are loaded (the 220 V air conditioner is skipped on a 110 V circuit).
-        circuit = float(self.st.get("volts") or 110.0)
-        matching = [
-            p for p in PRESETS
-            if abs(float(PRESET_VOLTAGE.get(p[1], circuit)) - circuit) < 0.01
-        ][:5] or PRESETS[:5]
+        # Sample rows go on a circuit of their own voltage (the 220 V air conditioner is
+        # skipped when only a 110 V circuit exists).
+        circuits = [
+            c for c in (self.st.get("circuits") or [])
+            if not c.get("is_main") and c.get("id") is not None
+        ]
+
+        def matching_for(value):
+            return [
+                p for p in PRESETS
+                if abs(float(PRESET_VOLTAGE.get(p[1], value)) - value) < 0.01
+            ]
+
+        circuit = next(
+            (c for c in circuits if matching_for(float(c.get("voltage") or 0))),
+            circuits[0] if circuits else None,
+        )
+        target = float(circuit.get("voltage") or 0) if circuit else float(self.st.get("volts") or 110.0)
+        matching = matching_for(target)[:5]
         self.st["appliances"] = []
         for index, (name, key, watts, hours) in enumerate(matching, start=1):
-            self.st["appliances"].append(
-                {"id": index, "name": name, "icon": key, "watts": watts, "hours": hours,
-                 "days": 30, "on": True, "voltage": PRESET_VOLTAGE.get(key, circuit),
-                 "kwh": 0.0}
-            )
+            row = {
+                "id": index, "name": name, "icon": key, "watts": watts, "hours": hours,
+                "days": 30, "on": True, "voltage": PRESET_VOLTAGE.get(key, target), "kwh": 0.0,
+            }
+            if circuit:
+                row["circuit_id"] = circuit.get("id")
+            self.st["appliances"].append(row)
         if not self.token:
             # Guest list: recompute locally from the backend and save to this browser.
             self._recalculate()
@@ -1117,6 +1232,18 @@ def home_screen(app, p):
             width=cell_w, on_click=lambda e, t=target: app.go(t),
         ))
 
+    whole = st.get("whole_house") or {}
+    circuits_all = st.get("circuits") or []
+    whole_line = ""
+    if circuits_all:
+        whole_line = f"Whole house: {float(whole.get('total_power_watts') or 0):,.0f} W"
+        main_load = whole.get("main")
+        if main_load and main_load.get("limit_watts"):
+            whole_line += (
+                f" - main switch {float(main_load.get('limit_watts') or 0):,.0f} W "
+                f"({float(main_load.get('usage_percent_of_limit') or 0):.0f}% of limit)"
+            )
+
     banner = []
     if st.get("error"):
         banner = [ft.Container(
@@ -1140,6 +1267,7 @@ def home_screen(app, p):
             alignment=center(),
         ),
         ft.Container(txt(load_line(load, cap), 14, "#BBBBBB", True), alignment=center()),
+        *( [ft.Container(txt(whole_line, 12, "#BBBBBB", True), alignment=center())] if whole_line else [] ),
         ft.Container(txt("Estimate from the backend - not a guarantee of electrical safety.",
                          11, "#888888", True), alignment=center()),
         ft.Container(plug_graphic(key, color), alignment=center()),
@@ -1182,13 +1310,39 @@ def form_screen(app, p):
     st = app.store.st
     edit = next((a for a in st["appliances"] if a["id"] == p.get("id")), None) if p.get("mode") == "edit" else None
 
-    circuit_volts = float(st.get("volts") or 110)
+    circuits = [
+        c for c in (st.get("circuits") or [])
+        if not c.get("is_main") and c.get("id") is not None
+    ]
+    if edit:
+        default_circuit = next(
+            (c for c in circuits if c["id"] == edit.get("circuit_id")),
+            circuits[0] if circuits else None,
+        )
+    else:
+        default_circuit = circuits[0] if circuits else None
+    circuit_volts = (
+        float(default_circuit.get("voltage") or 110)
+        if default_circuit else float(st.get("volts") or 110)
+    )
+    # Voltage belongs to the circuit, not to a free number in this form. `form_volts`
+    # remembers what a quick-filled preset (or the edited appliance) is rated for; Save
+    # refuses a circuit whose voltage is different.
+    form_volts = {"v": float(edit["voltage"]) if edit and edit.get("voltage") else None}
     name_tf = field("Appliance name", edit["name"] if edit else "")
     watts_tf = field("Power (W)", f"{edit['watts']:g}" if edit else "", number=True)
-    volts_tf = field(
-        "Voltage (V)",
-        f"{float((edit or {}).get('voltage') or circuit_volts):g}",
-        number=True,
+    circuit_dd = ft.Dropdown(
+        label="Circuit",
+        options=[
+            ft.dropdown.Option(
+                key=str(c["id"]),
+                text=f"{c['name']} ({float(c['amps']):g} A x {float(c['voltage']):g} V)",
+            )
+            for c in circuits
+        ],
+        value=str(default_circuit["id"]) if default_circuit else None,
+        bgcolor=WHITE, filled=True, border_radius=14, color=NAVY, text_size=16,
+        border_color=WHITE, focused_border_color=YELLOW,
     )
     hours_tf = field("Hours per day", fmt_hours(edit["hours"]) if edit else "", number=True)
     days_tf = field("Days per month", f"{edit['days']:g}" if edit else "30", number=True)
@@ -1300,7 +1454,11 @@ def form_screen(app, p):
     def preset(pr):
         name_tf.value, icon_key["v"] = pr[0], pr[1]
         watts_tf.value, hours_tf.value = f"{pr[2]:g}", f"{pr[3]:g}"
-        volts_tf.value = f"{PRESET_VOLTAGE.get(pr[1], circuit_volts):g}"
+        wanted = float(PRESET_VOLTAGE.get(pr[1], circuit_volts))
+        form_volts["v"] = wanted
+        match = next((c for c in circuits if abs(float(c["voltage"]) - wanted) < 0.01), None)
+        if match:
+            circuit_dd.value = str(match["id"])
         app.page.update()
 
     def save(e):
@@ -1317,10 +1475,12 @@ def form_screen(app, p):
             return set_msg("Hours per day must be 0 - 24.")
         if d is None:
             return set_msg("Days per month must be 1 - 31.")
-        v = parse_num(volts_tf.value, 1, 1000)
-        if v is None:
-            return set_msg("Voltage must be 1 - 1000 V.")
-        mismatch = voltage_mismatch(v, circuit_volts)
+        chosen = next((c for c in circuits if str(c["id"]) == str(circuit_dd.value)), None)
+        if chosen is None:
+            return set_msg("Please add a circuit first (Settings -> Circuits).")
+        v = float(chosen["voltage"])
+        wanted = form_volts["v"] if form_volts["v"] is not None else v
+        mismatch = voltage_mismatch(wanted, v)
         if mismatch:
             show_warning(mismatch)
             return set_msg(mismatch)
@@ -1331,6 +1491,7 @@ def form_screen(app, p):
             "hours_per_day": h,
             "days_per_month": d,
             "voltage": v,
+            "circuit_id": int(chosen["id"]),
             "extra_hours": extra,
             "overrides": overrides,
         }
@@ -1338,7 +1499,8 @@ def form_screen(app, p):
             # Guest mode: keep the appliance in this browser only (no server write).
             item = {
                 "name": name, "icon": icon_key["v"], "watts": w, "hours": h, "days": d,
-                "voltage": v, "on": bool(on_sw.value), "extra_hours": extra,
+                "voltage": v, "circuit_id": int(chosen["id"]), "on": bool(on_sw.value),
+                "extra_hours": extra,
                 "overrides": [dict(entry) for entry in overrides], "kwh": 0.0,
             }
             if edit:
@@ -1397,7 +1559,7 @@ def form_screen(app, p):
                           on_click=lambda e, pr=pr: preset(pr)) for pr in PRESETS],
             wrap=True, spacing=8, run_spacing=8))
     controls += [
-        name_tf, watts_tf, volts_tf, hours_tf, days_tf,
+        name_tf, watts_tf, circuit_dd, hours_tf, days_tf,
         ft.Row([txt("Used at the same time", 18, WHITE, True), on_sw],
                alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         txt("Days that broke the habit", 18, WHITE, True),
@@ -1538,40 +1700,15 @@ def load_screen(app, p):
 # ==================================================================
 def settings_screen(app, p):
     st = app.store.st
-    amps_tf = field("Breaker (A)", f"{st['amps']:g}", number=True)
-    volts_tf = field("Voltage (V)", f"{st['volts']:g}", number=True)
-    msg = txt("", 15, RED, True)
-
-    def save(e):
-        a = parse_num(amps_tf.value, 1, 200)
-        v = parse_num(volts_tf.value, 1, 500)
-        if a is None or v is None:
-            msg.value = "Breaker / voltage value is invalid."
-            msg.color = RED
-            return app.page.update()
-        current_volts = float(st.get("volts") or 110)
-        if abs(v - current_volts) > 0.01:
-            blocking = [
-                item for item in st["appliances"]
-                if item.get("voltage") and abs(float(item["voltage"]) - v) > 0.01
-            ]
-            if blocking:
-                names = ", ".join(
-                    f"{item['name']} ({float(item['voltage']):g} V)" for item in blocking[:3]
-                )
-                more = f" and {len(blocking) - 3} more" if len(blocking) > 3 else ""
-                msg.value = (
-                    f"Can't change the circuit to {v:g} V: {names}{more} "
-                    "use a different voltage. Remove or change those appliances first."
-                )
-                msg.color = RED
-                return app.page.update()
-        st["amps"], st["volts"] = a, v
-        _persist_circuit(app.store)
-        app.store.reload()          # the backend recalculates with the new circuit
-        msg.value = "Saved. Numbers recalculated by the backend."
-        msg.color = GREEN
-        app.page.update()
+    circuits = list(st.get("circuits") or [])
+    selectable = [c for c in circuits if not c.get("is_main")]
+    main = next((c for c in circuits if c.get("is_main")), None)
+    summary = ", ".join(
+        f"{c['name']} ({float(c['amps']):g} A / {float(c['voltage']):g} V)"
+        for c in selectable[:3]
+    ) + (" ..." if len(selectable) > 3 else "")
+    if not selectable:
+        summary = "No circuits yet."
 
     def load_sample(e):
         app.store.load_sample()
@@ -1583,27 +1720,226 @@ def settings_screen(app, p):
 
     rate = st.get("rate")
     controls = [
-        txt("Circuit", 22, WHITE, True),
-        amps_tf, volts_tf,
-        txt(f"Backend uses {st['amps']:g} A x {st['volts']:g} V "
-            f"= {st['amps'] * st['volts']:,.0f} W as the limit.", 13, "#BBBBBB", True),
+        txt("Circuits", 22, WHITE, True),
+        txt(f"{len(selectable)} circuit(s): {summary}", 13, "#BBBBBB", True),
+        txt(
+            f"Main switch: {main['name']} ({float(main['amps']):g} A x {float(main['voltage']):g} V)"
+            if main else "No main switch set (optional: compare the whole-house total).",
+            13, "#BBBBBB", True,
+        ),
+        txt("Each circuit is checked on its own. Add circuits and set breaker / voltage there.",
+            13, "#BBBBBB", True),
+        button("Circuits", lambda e: app.go("circuits"), bg=CARD, fg=WHITE),
         txt("Electricity tariff", 22, WHITE, True),
         txt(f"Plan: {st.get('plan_name') or '-'}", 13, "#BBBBBB", True),
         txt(f"Season: {st.get('season') or '-'}", 13, "#BBBBBB", True),
         txt(f"Current rate: NT$ {rate:.2f} / kWh" if rate else "Current rate: -", 13, "#BBBBBB", True),
         txt("Read-only. Rates come from the backend's tariff table, so this window, "
             "the web page and the API always agree.", 13, "#BBBBBB", True),
-        msg,
-        button("Save settings", save),
-        button(
-            "Log out",
-            lambda e: _logout(app),
-            bg=CARD, fg=WHITE,
-        ),
+        button("Log out", lambda e: _logout(app), bg=CARD, fg=WHITE),
         button("Load sample appliances", load_sample, bg=CARD, fg=WHITE),
         button("Clear all data", clear_all, bg=RED, fg=WHITE),
     ]
     return yellow_header(app, "Settings", 38), scroll_body(controls, top=20)
+
+
+def circuits_screen(app, p):
+    """Add/edit/delete circuits, see each circuit's check and the whole-house total."""
+
+    st = app.store.st
+    msg = txt("", 15, RED, True)
+    editing = {"id": None}
+    circuits = list(st.get("circuits") or [])
+    selectable = [c for c in circuits if not c.get("is_main") and c.get("id") is not None]
+    first_volts = float(selectable[0]["voltage"]) if selectable else float(st.get("volts") or 110)
+
+    name_tf = field("Circuit name", "")
+    amps_tf = field("Breaker (A)", "15", number=True)
+    volts_tf = field("Voltage (V)", f"{first_volts:g}", number=True)
+    main_sw = ft.Switch(label="Whole-house main switch", value=False, active_color=YELLOW)
+    form_title = txt("Add a circuit", 20, WHITE, True)
+    form_msg = txt("", 14, RED, True)
+
+    def set_msg(text):
+        form_msg.value = text
+        app.page.update()
+
+    def load_into_form(circuit):
+        editing["id"] = circuit.get("id")
+        name_tf.value = circuit.get("name") or ""
+        amps_tf.value = f"{float(circuit.get('amps') or 0):g}"
+        volts_tf.value = f"{float(circuit.get('voltage') or 0):g}"
+        main_sw.value = bool(circuit.get("is_main"))
+        form_title.value = "Edit circuit"
+        form_msg.value = ""
+        app.page.update()
+
+    def reset_form(e=None):
+        editing["id"] = None
+        name_tf.value = ""
+        amps_tf.value = "15"
+        volts_tf.value = f"{first_volts:g}"
+        main_sw.value = False
+        form_title.value = "Add a circuit"
+        form_msg.value = ""
+        app.page.update()
+
+    def rows():
+        loads = {}
+        for load in st.get("circuit_loads") or []:
+            if load.get("circuit_id") is not None:
+                loads[load["circuit_id"]] = load
+        whole = st.get("whole_house") or {}
+        controls = []
+        for circuit in st.get("circuits") or []:
+            cid = circuit.get("id")
+            if circuit.get("is_main"):
+                main = whole.get("main") or {}
+                meta = (
+                    f"whole house {float(main.get('total_power_watts') or 0):,.0f} W / "
+                    f"{float(main.get('limit_watts') or 0):,.0f} W "
+                    f"({float(main.get('usage_percent_of_limit') or 0):.0f}% of limit)"
+                    if main else "compares the whole-house total"
+                )
+            else:
+                load = loads.get(cid)
+                if load:
+                    verdict = VERDICT_UI.get(load.get("verdict") or "no_limit", "none")
+                    meta = (
+                        f"{float(load.get('total_power_watts') or 0):,.0f} W / "
+                        f"{float(load.get('limit_watts') or 0):,.0f} W - "
+                        f"{STATUS_LABEL[verdict]} "
+                        f"({float(load.get('usage_percent_of_limit') or 0):.0f}%)"
+                    )
+                else:
+                    meta = "Not calculated yet"
+            controls.append(
+                ft.Container(
+                    content=ft.Column(
+                        [
+                            txt(f"{circuit.get('name') or 'Circuit'}"
+                                + ("  [MAIN SWITCH]" if circuit.get("is_main") else ""),
+                                16, WHITE, True),
+                            txt(
+                                f"{float(circuit.get('amps') or 0):g} A x "
+                                f"{float(circuit.get('voltage') or 0):g} V - {meta}",
+                                12, "#BBBBBB", True,
+                            ),
+                        ],
+                        spacing=2,
+                    ),
+                    bgcolor=CARD, border_radius=14,
+                    padding=pad(left=14, right=14, top=10, bottom=10),
+                    ink=True,
+                    on_click=lambda e, c=circuit: load_into_form(c),
+                )
+            )
+        if not controls:
+            controls.append(txt("No circuits yet.", 13, "#888888", True))
+        return controls
+
+    def save_circuit(e):
+        name = (name_tf.value or "").strip()
+        amps = parse_num(amps_tf.value, 1, 1000)
+        volts = parse_num(volts_tf.value, 1, 1000)
+        if not name:
+            return set_msg("Please enter a circuit name.")
+        if amps is None:
+            return set_msg("Breaker must be 1 - 1000 A.")
+        if volts is None:
+            return set_msg("Voltage must be 1 - 1000 V.")
+        body = {"name": name, "amps": amps, "voltage": volts, "is_main": bool(main_sw.value)}
+        cid = editing["id"]
+        if app.store.token:
+            try:
+                if cid is None:
+                    request("/household/circuits", method="POST", token=app.store.token, payload=body)
+                else:
+                    request(f"/household/circuits/{cid}", method="PUT", token=app.store.token, payload=body)
+            except ApiError as error:
+                return set_msg(str(error))
+            app.store.reload()
+            app.rebuild()
+            return
+        # Guest: change the browser-local circuits with the same guards as the backend.
+        circuits_now = [dict(c) for c in (st.get("circuits") or [])]
+        if cid is not None:
+            target = next((c for c in circuits_now if c.get("id") == cid), None)
+            if target is None:
+                return set_msg("Circuit not found.")
+            in_use = [a for a in st["appliances"] if a.get("circuit_id") == cid]
+            if in_use and body["is_main"]:
+                return set_msg("Appliances are still on this circuit, so it cannot become the main switch.")
+            if in_use and abs(float(target.get("voltage") or 0) - volts) > 0.01:
+                return set_msg("Appliances are still on this circuit, so its voltage cannot change.")
+            target.update(body)
+            if body["is_main"]:
+                for other in circuits_now:
+                    if other is not target:
+                        other["is_main"] = False
+        else:
+            next_id = max((int(c.get("id") or 0) for c in circuits_now), default=0) + 1
+            if body["is_main"]:
+                for other in circuits_now:
+                    other["is_main"] = False
+            circuits_now.append({"id": next_id, **body})
+        st["circuits"] = circuits_now
+        _persist_guest_circuits(app.store)
+        app.store._recalculate()
+        app.rebuild()
+
+    def delete_circuit(e):
+        cid = editing["id"]
+        if cid is None:
+            return set_msg("Select a circuit to delete first.")
+        in_use = [a for a in st["appliances"] if a.get("circuit_id") == cid]
+        if in_use:
+            return set_msg("Appliances are still on this circuit; move them to another circuit first.")
+        if app.store.token:
+            try:
+                request(f"/household/circuits/{cid}", method="DELETE", token=app.store.token)
+            except ApiError as error:
+                return set_msg(str(error))
+            app.store.reload()
+            app.rebuild()
+            return
+        remaining = [c for c in (st.get("circuits") or []) if c.get("id") != cid]
+        if not remaining:
+            remaining.append(
+                {"id": 1, "name": "Default circuit", "amps": 15.0,
+                 "voltage": float(st.get("volts") or 110), "is_main": False}
+            )
+        st["circuits"] = remaining
+        _persist_guest_circuits(app.store)
+        app.store._recalculate()
+        app.rebuild()
+
+    whole = st.get("whole_house") or {}
+    whole_line = (
+        f"Whole house: {float(whole.get('total_power_watts') or 0):,.0f} W "
+        f"({whole.get('appliance_count', len(st['appliances']))} appliances, "
+        f"{whole.get('circuit_count', len(selectable))} circuits)"
+        if st.get("appliances") else "Whole house: - (no appliances yet)"
+    )
+    controls = [
+        ft.Row(
+            [txt("Your circuits", 22, WHITE, True),
+             button("Add new", reset_form, bg=CARD, fg=WHITE, height=40)],
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        txt("Tap a circuit to edit it. Each one is checked on its own; the main switch "
+            "(optional) is compared with the whole house.", 13, "#BBBBBB", True),
+        ft.Column(rows(), spacing=8),
+        txt(whole_line, 14, "#BBBBBB", True),
+        form_title,
+        name_tf, amps_tf, volts_tf, main_sw,
+        form_msg,
+        button("Save circuit", save_circuit),
+        button("Delete selected circuit", delete_circuit, bg=RED, fg=WHITE),
+        msg,
+    ]
+    return yellow_header(app, "Circuits", 36, back="settings"), scroll_body(controls, top=20)
 
 
 # ==================================================================
@@ -1660,7 +1996,7 @@ SCREENS = {
     "home": home_screen, "appliances": appliances_screen, "form": form_screen,
     "cost": cost_screen, "logs": logs_screen, "suggest": suggest_screen,
     "guide": guide_screen, "load": load_screen, "settings": settings_screen,
-    "login": login_screen,
+    "circuits": circuits_screen, "login": login_screen,
 }
 
 

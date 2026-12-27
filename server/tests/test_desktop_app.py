@@ -176,10 +176,17 @@ class TestStoreAgainstStubbedBackend:
             if path == "/tariffs":
                 return {"default_plan_id": "tw_residential_tiered",
                         "plans": [{"id": "tw_residential_tiered", "name_en": "Taipower tiered"}]}
+            if path == "/household/circuits":
+                return {"count": 2, "circuits": [
+                    {"id": 1, "name": "Room", "amps": 15, "voltage": 110,
+                     "is_main": False, "max_watts": 1650},
+                    {"id": 2, "name": "Main", "amps": 50, "voltage": 110,
+                     "is_main": True, "max_watts": 5500},
+                ]}
             if path == "/household/appliances":
                 return {"appliances": [
                     {"id": 1, "name": "Air conditioner", "power_watts": 900,
-                     "hours_per_day": 9, "days_per_month": 30},
+                     "hours_per_day": 9, "days_per_month": 30, "circuit_id": 1},
                 ]}
             if path == "/household/dashboard":
                 return {
@@ -192,9 +199,21 @@ class TestStoreAgainstStubbedBackend:
                          "estimated_monthly_saving_twd": 51.0},
                     ]},
                 }
-            if path == "/calculate/load":
-                return {"verdict": "near_limit", "total_power_watts": 900.0,
-                        "limit_watts": 1650.0}
+            if path == "/calculate/loads":
+                return {
+                "circuits": [
+                    {"circuit_id": 1, "name": "Room", "amps": 15, "voltage": 110,
+                     "is_main": False, "appliance_count": 1,
+                     "total_power_watts": 900.0, "limit_watts": 1650.0,
+                     "usage_percent_of_limit": 54.55, "verdict": "near_limit",
+                     "severity": "warning"},
+                ],
+                "whole_house": {
+                    "appliance_count": 1, "circuit_count": 1,
+                    "total_power_watts": 900.0,
+                    "unassigned_appliance_count": 0, "main": None,
+                },
+                }
             if path == "/product-recommendations":
                 return {
                     "recommendations": [

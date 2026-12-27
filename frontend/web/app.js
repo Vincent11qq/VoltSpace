@@ -19,11 +19,15 @@ const state = {
   items: [],        // working list (unsaved edits included)
   savedIds: new Set(),
   limitAmps: 15,
-  // Voltage and label of the selected circuit. The watt ceiling depends on both the amps
-  // and the volts, so the UI must not assume 110 V.
+  // The selected circuit is where new appliances go (and the one the big readout shows).
+  // Every appliance also carries its own `circuit_id`, so each circuit is checked on its
+  // own and the whole house is summed separately.
+  circuitId: null,
   circuitVoltage: 110,
   circuitLabel: null,
-  circuitKey: null,
+  circuitLoads: [],
+  wholeHouse: null,
+  circuitEditingId: null,
   margin: 0.8,
   planId: null,
   month: null,
@@ -78,9 +82,31 @@ const I18N = {
     "centre.title": "主要迴路插座",
     "outlet.plugged": "已接上的電器",
     "outlet.empty": "點選左側家電或使用「自訂家電」加入",
-    "circuit.label": "迴路上限",
-    "circuit.custom": "自訂上限 (A)",
+    "circuit.label": "電路（家電加入這個電路）",
     "circuit.margin": "安全裕度",
+    "circuit.add": "＋ 新增電路",
+    "circuit.edit": "編輯",
+    "circuit.delete": "刪除",
+    "circuit.name": "電路名稱（例：房間插座）",
+    "circuit.amps": "安培（例 15）",
+    "circuit.volts": "電壓（110 或 220）",
+    "circuit.isMain": "全戶總開關（不分配家電，只用來比對全屋總瓦數）",
+    "circuit.hint": "每條電路各自檢查負載；全屋總瓦數可以和總開關比較。",
+    "circuit.save": "新增電路",
+    "circuit.update": "儲存電路",
+    "circuit.saved": "已新增電路",
+    "circuit.updated": "已更新電路",
+    "circuit.deleted": "已刪除電路",
+    "circuit.noData": "尚未計算",
+    "wholeHouse.withMain": "全屋總瓦數 {w} W；總開關 {main} W（{pct}%，{verdict}）",
+    "wholeHouse.total": "全屋總瓦數 {w} W（{n} 條電路）",
+    "err.noCircuit": "請先新增一條電路。",
+    "err.circuitName": "請輸入電路名稱。",
+    "err.circuitAmps": "安培必須是 0 到 1000 的數字。",
+    "err.circuitVolts": "電壓必須是 1 到 1000 的數字。",
+    "err.circuitMainInUse": "還有家電在這條電路上，不能改成總開關。",
+    "err.circuitVoltageInUse": "還有家電在這條電路上，不能改電壓。",
+    "err.circuitHasAppliances": "還有家電在這條電路上，不能刪除。",
     "margin.80": "80%（建議）",
     "margin.70": "70%（保守）",
     "margin.100": "100%（只看是否超限）",
@@ -161,7 +187,6 @@ const I18N = {
     "err.max": "「{label}」必須小於等於 {max}",
     "err.name": "請填「名稱」，例如 除濕機",
     "err.voltageAppliance": "這台是 {v} V，但目前選的迴路是 {circuit} V。負載檢查只加總同一電壓的電流；請先改選 {v} V 的迴路。",
-    "err.voltageCircuit": "無法把迴路改成 {circuit} V：{names} 的電壓不同。請先移除這些家電。",
     "title.remove": "移除",
     "lang.button": "EN",
     "lang.title": "Switch to English",
@@ -190,9 +215,31 @@ const I18N = {
     "centre.title": "Main circuit outlet",
     "outlet.plugged": "Plugged in",
     "outlet.empty": "Pick an appliance on the left, or use \"Custom appliance\"",
-    "circuit.label": "Circuit limit",
-    "circuit.custom": "Custom limit (A)",
+    "circuit.label": "Circuit (new appliances join here)",
     "circuit.margin": "Safety margin",
+    "circuit.add": "＋ Add circuit",
+    "circuit.edit": "Edit",
+    "circuit.delete": "Delete",
+    "circuit.name": "Circuit name (e.g. room sockets)",
+    "circuit.amps": "Amps (e.g. 15)",
+    "circuit.volts": "Voltage (110 or 220)",
+    "circuit.isMain": "Main switch (no appliances; compares the whole-house total)",
+    "circuit.hint": "Each circuit is checked on its own; the total can be compared with a main switch.",
+    "circuit.save": "Add circuit",
+    "circuit.update": "Save circuit",
+    "circuit.saved": "Circuit added",
+    "circuit.updated": "Circuit updated",
+    "circuit.deleted": "Circuit deleted",
+    "circuit.noData": "Not calculated yet",
+    "wholeHouse.withMain": "Whole house {w} W; main switch {main} W ({pct}%, {verdict})",
+    "wholeHouse.total": "Whole house total {w} W ({n} circuits)",
+    "err.noCircuit": "Add a circuit first.",
+    "err.circuitName": "Please enter a circuit name.",
+    "err.circuitAmps": "Amps must be a number from 0 to 1000.",
+    "err.circuitVolts": "Voltage must be a number from 1 to 1000.",
+    "err.circuitMainInUse": "Appliances are still on this circuit, so it cannot become the main switch.",
+    "err.circuitVoltageInUse": "Appliances are still on this circuit, so its voltage cannot change.",
+    "err.circuitHasAppliances": "Appliances are still on this circuit, so it cannot be deleted.",
     "margin.80": "80% (recommended)",
     "margin.70": "70% (conservative)",
     "margin.100": "100% (overload only)",
@@ -273,7 +320,6 @@ const I18N = {
     "err.max": "\"{label}\" must be at most {max}",
     "err.name": "Please enter a name, e.g. dehumidifier",
     "err.voltageAppliance": "This appliance runs on {v} V, but the selected circuit is {circuit} V. A load check adds currents at one voltage — pick the {v} V circuit first.",
-    "err.voltageCircuit": "Can't switch the circuit to {circuit} V: {names} use a different voltage. Remove those appliances first.",
     "title.remove": "Remove",
     "lang.button": "中文",
     "lang.title": "切換成中文",
@@ -402,7 +448,7 @@ function setLanguage(next) {
   if (state.plans.length) {
     buildPlanSelect({ plans: state.plans, default_plan_id: state.planId });
     buildMonthSelect(state.month);
-    buildCircuitSelect({ circuits: state.circuits, default_circuit_amps: state.limitAmps });
+    buildCircuitSelect();
     renderPresets();
     if (state.items.length) refresh();
     else applyEmpty();
@@ -446,7 +492,9 @@ async function submitAuth(path, successKey) {
     $("authPassword").value = "";
     renderAuthState();
     toast(t("auth.signedIn", { email: currentUser.email }));
-    // The household just changed: reload the saved list and recalculate everything.
+    // The household just changed: reload circuits and the saved list, then recalculate.
+    await loadCircuits();
+    buildCircuitSelect();
     await loadSaved();
     if (state.items.length) refresh(); else applyEmpty();
   } catch (error) {
@@ -455,13 +503,16 @@ async function submitAuth(path, successKey) {
   }
 }
 
-function logout() {
+async function logout() {
   authToken = "";
   currentUser = null;
   localStorage.removeItem(AUTH_KEY);
   renderAuthState();
   setAuthMessage("auth.loggedOut");
-  loadSaved().then(() => (state.items.length ? refresh() : applyEmpty()));
+  await loadCircuits();
+  buildCircuitSelect();
+  await loadSaved();
+  if (state.items.length) refresh(); else applyEmpty();
 }
 
 function initAuth() {
@@ -516,6 +567,76 @@ function writeGuestItems(items) {
   } catch {
     /* private mode / quota: the session still works, it just will not persist */
   }
+}
+
+const GUEST_CIRCUITS_KEY = "voltspace.circuits.v1";
+
+function readGuestCircuits() {
+  try {
+    const raw = localStorage.getItem(GUEST_CIRCUITS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeGuestCircuits(circuits) {
+  try {
+    localStorage.setItem(GUEST_CIRCUITS_KEY, JSON.stringify(circuits));
+  } catch {
+    /* private mode / quota: keep working in memory */
+  }
+}
+
+/**
+ * Keep a guest's circuits and items consistent. Old visitors stored appliances with no
+ * circuit at all; those are grouped by voltage (15 A each) the same way the backend
+ * bootstraps a signed-in household. A visitor with no data gets one 110 V / 15 A circuit.
+ */
+function ensureGuestHouse() {
+  const circuits = readGuestCircuits().filter((c) => c && c.id !== undefined && c.id !== null);
+  const items = readGuestItems().map((item) => ({ ...item }));
+  const selectable = () => circuits.filter((c) => !c.is_main);
+  let nextId = circuits.reduce((max, c) => Math.max(max, Number(c.id) || 0), 0) + 1;
+  const newCircuit = (name, amps, voltage) => {
+    const circuit = {
+      id: nextId++,
+      name,
+      amps: Number(amps) || 15,
+      voltage: Number(voltage) || 110,
+      is_main: false,
+      max_watts: Number(amps) * Number(voltage),
+    };
+    circuits.push(circuit);
+    return circuit;
+  };
+
+  if (!selectable().length) {
+    const voltages = [...new Set(items.map((item) => Number(item.voltage) || 110))].sort((a, b) => a - b);
+    if (!circuits.length) {
+      const values = voltages.length ? voltages : [110];
+      for (const voltage of values) {
+        newCircuit(values.length > 1 ? `Default circuit ${voltage} V` : "Default circuit", 15, voltage);
+      }
+    } else {
+      newCircuit("Default circuit", 15, 110);
+    }
+  }
+
+  for (const item of items) {
+    const voltage = Number(item.voltage) || 110;
+    let circuit = selectable().find((c) => Number(c.id) === Number(item.circuit_id));
+    if (!circuit || Math.abs(Number(circuit.voltage) - voltage) > 0.01) {
+      circuit = selectable().find((c) => Math.abs(Number(c.voltage) - voltage) < 0.01)
+        || newCircuit(`Default circuit ${voltage} V`, 15, voltage);
+    }
+    item.circuit_id = circuit.id;
+    item.voltage = Number(circuit.voltage);
+  }
+  writeGuestCircuits(circuits);
+  if (items.length) writeGuestItems(items);
+  return circuits;
 }
 
 /* ------------------------------------------------------------------ network */
@@ -657,15 +778,23 @@ function readField(id, { label, hint, min, max, integer = false, fallback = null
   return value;
 }
 
-/* ------------------------------------------------------------- circuit voltage */
+/* ------------------------------------------------------------- circuits */
 
-// A load check adds currents at ONE voltage. Like the Flet interface, the web app keeps the
-// selected circuit and the household at the same voltage: an appliance of another voltage
-// cannot be added, the circuit cannot be switched under existing appliances, and the choice
-// is remembered in this browser so a reload does not silently go back to 110 V.
-const CIRCUIT_KEY = "voltspace.circuit.v1";
-const circuitKey = (circuit) => `${circuit.amps}:${circuit.voltage}`;
+// A household has any number of user circuits. Each appliance belongs to one circuit; a
+// load check adds currents at ONE voltage, so an appliance added here must match the
+// selected circuit's voltage (the backend rejects a mismatch for saved rows too).
 const circuitVolts = () => Number(state.circuitVoltage) || 110;
+const selectableCircuits = () => state.circuits.filter((c) => !c.is_main);
+
+/** The neutral label of an API verdict value (same words as the Flet interface). */
+function verdictLabel(verdict) {
+  return {
+    safe: t("verdict.within"),
+    near_limit: t("verdict.near"),
+    over_limit: t("verdict.over"),
+    no_limit: t("verdict.noLimit"),
+  }[verdict] || "—";
+}
 
 /** Does this appliance voltage differ from the circuit (or the given circuit voltage)? */
 function voltageDiffers(itemVolts, circuitVoltage = circuitVolts()) {
@@ -673,31 +802,28 @@ function voltageDiffers(itemVolts, circuitVoltage = circuitVolts()) {
   return Math.abs(Number(itemVolts) - Number(circuitVoltage)) > 0.01;
 }
 
-function readCircuitSettings() {
-  try {
-    const raw = localStorage.getItem(CIRCUIT_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeCircuitSettings() {
-  try {
-    localStorage.setItem(
-      CIRCUIT_KEY,
-      JSON.stringify({ key: state.circuitKey, amps: state.limitAmps })
-    );
-  } catch {
-    /* private mode: the choice simply will not persist */
-  }
-}
-
 function applyCircuit(circuit) {
-  state.circuitKey = circuitKey(circuit);
-  state.circuitVoltage = Number(circuit.voltage);
-  state.circuitLabel = circuit.label_zh;
-  state.limitAmps = Number(circuit.amps);
+  state.circuitId = circuit ? Number(circuit.id) : null;
+  state.circuitVoltage = circuit ? Number(circuit.voltage) : 110;
+  state.circuitLabel = circuit ? circuit.name : null;
+  state.limitAmps = circuit ? Number(circuit.amps) : 15;
+}
+
+function selectedCircuit() {
+  return state.circuits.find((c) => Number(c.id) === Number(state.circuitId)) || null;
+}
+
+/** Load the circuits from the backend (signed in) or from this browser (guest mode). */
+async function loadCircuits() {
+  if (authToken) {
+    const listing = await api("/household/circuits");
+    state.circuits = listing.circuits;
+  } else {
+    state.circuits = ensureGuestHouse();
+  }
+  const selected = selectableCircuits().find((c) => Number(c.id) === Number(state.circuitId));
+  if (!selected) applyCircuit(selectableCircuits()[0] || null);
+  return state.circuits;
 }
 
 /* -------------------------------------------------------------------- setup */
@@ -727,21 +853,14 @@ async function boot() {
     writeCatalogueCache(presets, tariffs);
   }
   state.presets = presets.presets;
-  state.circuits = presets.circuits;
   state.plans = tariffs.plans;
   state.planId = tariffs.default_plan_id;
-  state.limitAmps = presets.default_circuit_amps;
-  const savedCircuit = readCircuitSettings();
-  if (savedCircuit && typeof savedCircuit.key === "string") state.circuitKey = savedCircuit.key;
   rebuildNameIndex();
 
   buildPlanSelect(tariffs);
   buildMonthSelect();
-  buildCircuitSelect(presets);
-  if (savedCircuit && Number(savedCircuit.amps) > 0) {
-    state.limitAmps = Number(savedCircuit.amps);
-    $("ampsLimit").value = String(state.limitAmps);
-  }
+  await loadCircuits();
+  buildCircuitSelect();
   // Set once at startup. buildCircuitSelect is also called when the language changes, and
   // must not reset a margin the user already picked.
   $("margin").value = String(state.margin);
@@ -778,40 +897,79 @@ function buildMonthSelect(preselect) {
   state.month = chosen || null;
 }
 
-function buildCircuitSelect(presets) {
+function buildCircuitSelect() {
   const select = $("circuit");
-  const previousAmps = state.limitAmps;
   select.innerHTML = "";
-
-  // Option values identify the whole circuit: two circuits can share 15 A (the 110 V room
-  // socket and the 220 V air-conditioner circuit), so amps alone are ambiguous.
-  let chosen = presets.circuits.find((c) => circuitKey(c) === state.circuitKey) || null;
-  if (!chosen && presets.circuits.length) {
-    const defaultKey = `${presets.default_circuit_amps ?? previousAmps}:${presets.default_voltage ?? 110}`;
-    chosen = presets.circuits.find((c) => circuitKey(c) === defaultKey) || presets.circuits[0];
-  }
-  for (const circuit of presets.circuits) {
-    const label = pick(circuit.label_zh, circuit.label_en);
+  const options = selectableCircuits();
+  const chosen = options.find((c) => Number(c.id) === Number(state.circuitId)) || options[0] || null;
+  for (const circuit of options) {
     const option = el(
       "option",
       null,
-      `${label} (${circuit.amps}A × ${circuit.voltage}V = ${circuit.max_watts}W)`
+      `${circuit.name} (${fmt(circuit.amps, 1)} A × ${fmt(circuit.voltage, 0)} V = ` +
+        `${fmt(circuit.max_watts ?? circuit.amps * circuit.voltage, 0)} W)`
     );
-    option.value = circuitKey(circuit);
-    if (chosen && circuitKey(circuit) === circuitKey(chosen)) option.selected = true;
+    option.value = String(circuit.id);
+    if (chosen && Number(chosen.id) === Number(circuit.id)) option.selected = true;
     select.append(option);
   }
-  if (chosen) {
-    const keepAmps = state.circuitKey === circuitKey(chosen) ? previousAmps : null;
-    applyCircuit(chosen);
-    if (keepAmps) state.limitAmps = keepAmps;   // a custom amps value survives a redraw
-  }
-  $("ampsLimit").value = String(state.limitAmps ?? presets.default_circuit_amps);
+  applyCircuit(chosen);
   const voltsField = $("cVolts");
   if (voltsField) voltsField.value = String(state.circuitVoltage || 110);
+  renderCircuitList();
 }
 
-/* ------------------------------------------------------------------ presets */
+/** Every circuit's own result (from /calculate/loads) plus the whole-house total. */
+function renderCircuitList() {
+  const list = $("circuitList");
+  const wholeBox = $("wholeHouse");
+  if (!list) return;
+  list.innerHTML = "";
+  const loads = state.circuitLoads || [];
+  for (const circuit of selectableCircuits()) {
+    const load = loads.find((l) => Number(l.circuit_id) === Number(circuit.id));
+    const item = el(
+      "li",
+      "circuit-item" + (Number(circuit.id) === Number(state.circuitId) ? " active" : "")
+    );
+    item.append(el("span", "circuit-name", circuit.name));
+    item.append(
+      el(
+        "span",
+        "circuit-meta muted",
+        load
+          ? `${fmt(load.total_power_watts, 0)} W / ${fmt(load.limit_watts, 0)} W · ` +
+            `${verdictLabel(load.verdict)} ${fmt(load.usage_percent_of_limit, 0)}%`
+          : t("circuit.noData")
+      )
+    );
+    item.addEventListener("click", () => {
+      applyCircuit(circuit);
+      $("circuit").value = String(circuit.id);
+      const voltsField = $("cVolts");
+      if (voltsField) voltsField.value = String(circuit.voltage);
+      refresh();
+    });
+    list.append(item);
+  }
+  if (!wholeBox) return;
+  const whole = state.wholeHouse;
+  if (!whole) {
+    wholeBox.textContent = "";
+  } else if (whole.main) {
+    wholeBox.textContent = t("wholeHouse.withMain", {
+      w: fmt(whole.total_power_watts, 0),
+      main: fmt(whole.main.limit_watts, 0),
+      pct: fmt(whole.main.usage_percent_of_limit, 0),
+      verdict: verdictLabel(whole.main.verdict),
+    });
+  } else {
+    wholeBox.textContent = t("wholeHouse.total", {
+      w: fmt(whole.total_power_watts, 0),
+      n: whole.circuit_count,
+    });
+  }
+}
 
 function renderPresets() {
   const list = $("presets");
@@ -846,6 +1004,11 @@ function renderPresets() {
 }
 
 function addPreset(preset) {
+  const circuit = selectedCircuit();
+  if (!circuit) {
+    toast(t("err.noCircuit"), true);
+    return;
+  }
   if (voltageDiffers(preset.voltage)) {
     toast(t("err.voltageAppliance", { v: preset.voltage, circuit: circuitVolts() }), true);
     return;
@@ -861,6 +1024,7 @@ function addPreset(preset) {
     days_per_month: preset.days_per_month,
     quantity: 1,
     voltage: preset.voltage,
+    circuit_id: circuit.id,
     savedId: null,
   });
   refresh();
@@ -887,6 +1051,7 @@ async function loadSaved() {
     days_per_month: row.days_per_month,
     quantity: row.quantity,
     voltage: row.voltage,
+    circuit_id: row.circuit_id,
     savedId: row.id,
   }));
   state.savedIds = new Set(listing.appliances.map((row) => row.id));
@@ -905,6 +1070,7 @@ function toPayload(item) {
     days_per_month: Number(item.days_per_month ?? 30),
     quantity: Number(item.quantity ?? 1),
     voltage: item.voltage === null || item.voltage === undefined ? null : Number(item.voltage),
+    circuit_id: item.circuit_id ?? null,
     extra_hours: Number(item.extra_hours || 0),
     overrides: item.overrides || [],
   };
@@ -929,6 +1095,7 @@ async function saveAll() {
       days_per_month: row.days_per_month,
       quantity: row.quantity,
       voltage: row.voltage,
+      circuit_id: row.circuit_id,
       extra_hours: row.extra_hours || 0,
       overrides: row.overrides || [],
       savedId: row.id,
@@ -959,9 +1126,9 @@ async function refresh() {
   try {
     const body = {
       appliances: state.items.map(toPayload),
-      load_limit_amps: state.limitAmps,
-      // The circuit's voltage decides the watt ceiling: 15 A is 1650 W at 110 V but
-      // 3300 W at 220 V. The backend needs to be told which circuit is in use.
+      load_limit_amps: state.limitAmps || undefined,
+      // The dashboard still gets the selected circuit for its single-circuit `load` field;
+      // the per-circuit answer comes from /calculate/loads below.
       voltage: state.circuitVoltage || undefined,
       circuit_label: state.circuitLabel || undefined,
       safety_margin: state.margin,
@@ -971,8 +1138,25 @@ async function refresh() {
     if (state.planId) body.plan_id = state.planId;
     if (state.month) body.month = state.month;
 
-    const data = await api("/household/dashboard", { method: "POST", body });
+    const loadsBody = {
+      circuits: state.circuits.map((circuit) => ({
+        id: circuit.id,
+        name: circuit.name,
+        amps: Number(circuit.amps),
+        voltage: Number(circuit.voltage),
+        is_main: Boolean(circuit.is_main),
+      })),
+      appliances: body.appliances,
+      safety_margin: state.margin,
+    };
+
+    const [data, loads] = await Promise.all([
+      api("/household/dashboard", { method: "POST", body }),
+      api("/calculate/loads", { method: "POST", body: loadsBody }),
+    ]);
     state.lastSummary = data.summary;
+    state.circuitLoads = loads.circuits;
+    state.wholeHouse = loads.whole_house;
     renderDashboard(data);
     // Not awaited: the dashboard is already usable; product cards fill in when ready.
     refreshProducts(body.appliances, body.plan_id);
@@ -999,43 +1183,42 @@ function applyEmpty() {
   $("breakdown").innerHTML = "";
   $("recs").innerHTML = "";
   $("saving").textContent = "";
+  state.circuitLoads = [];
+  state.wholeHouse = null;
+  renderCircuitList();
 }
 
 function renderDashboard(data) {
   const summary = data.summary;
   const outlet = $("outlet");
-  const severity = summary.load_severity === "danger" ? "danger"
-    : summary.load_severity === "warning" ? "warn" : "";
+  const selected = (state.circuitLoads || []).find(
+    (load) => Number(load.circuit_id) === Number(state.circuitId)
+  );
+  const severity = !selected
+    ? ""
+    : selected.severity === "danger" ? "danger"
+    : selected.severity === "warning" ? "warn" : "";
   outlet.className = `card outlet ${severity}`.trim();
 
-  // Neutral wording only (same labels as the Flet interface): an estimate must not claim
-  // that a circuit is safe. The API's verdict values stay safe / near_limit / over_limit /
-  // no_limit; only what the user reads changes.
-  const verdictText = {
-    safe: t("verdict.within"),
-    near_limit: t("verdict.near"),
-    over_limit: t("verdict.over"),
-    no_limit: t("verdict.noLimit"),
-  }[summary.load_verdict] || "—";
-  $("status").textContent = verdictText;
+  // Neutral wording only (same labels as the Flet interface).
+  $("status").textContent = selected ? verdictLabel(selected.verdict) : t("verdict.noLimit");
   $("status").className = `status ${severity}`.trim();
 
-  const totalWatts = data.load ? data.load.total_power_watts : 0;
-  // The ceiling comes from the backend (limit_amps x the circuit's voltage). Multiplying
-  // by a fixed 110 V here would show 1650 W on a 220 V circuit that actually allows 3300 W.
-  const limitWatts = data.load ? data.load.limit_watts : null;
+  const totalWatts = selected ? selected.total_power_watts : 0;
+  const limitWatts = selected ? selected.limit_watts : null;
   $("watts").textContent =
     `${Math.round(totalWatts)} W` +
     (limitWatts ? ` / ${Math.round(limitWatts)} W` : "");
-  $("amps").textContent = data.load
+  $("amps").textContent = selected
     ? t("amps.withLimit", {
-        a: fmt(summary.estimated_total_current_amps, 2),
-        limit: fmt(state.limitAmps, 1),
+        a: fmt(selected.estimated_total_current_amps, 2),
+        limit: fmt(selected.limit_amps, 1),
       })
     : "—";
 
-  const ratio = state.limitAmps
-    ? Math.min((summary.estimated_total_current_amps || 0) / state.limitAmps, 1)
+  const ratio = selected && selected.usage_percent_of_limit !== null
+    && selected.usage_percent_of_limit !== undefined
+    ? Math.min(Number(selected.usage_percent_of_limit) / 100, 1)
     : 0;
   const bar = $("bar");
   bar.style.width = `${(ratio * 100).toFixed(1)}%`;
@@ -1054,6 +1237,7 @@ function renderDashboard(data) {
   renderBreakdown(data.consumption.appliances);
   renderRecommendations(data.recommendations);
   renderDisclaimer(data);
+  renderCircuitList();
 }
 
 function renderBreakdown(appliances) {
@@ -1218,9 +1402,11 @@ function renderPlugged() {
     list.append(el("li", "empty", t("outlet.empty")));
     return;
   }
+  const circuits = state.circuits || [];
   state.items.forEach((item, index) => {
     const li = el("li");
-    li.append(
+    const line = el("div", "plug-line");
+    line.append(
       el(
         "span",
         null,
@@ -1232,6 +1418,31 @@ function renderPlugged() {
         })
       )
     );
+    const circuit = circuits.find((c) => Number(c.id) === Number(item.circuit_id));
+    if (circuit) line.append(el("span", "plug-circuit muted", ` · ${circuit.name}`));
+
+    // Move the appliance to another circuit of the SAME voltage. The voltage belongs to the
+    // appliance; the backend refuses a mismatch too.
+    const options = circuits.filter(
+      (c) => !c.is_main && (item.voltage === null || item.voltage === undefined
+        || Math.abs(Number(c.voltage) - Number(item.voltage)) < 0.01)
+    );
+    if (options.length > 1) {
+      const select = el("select", "plug-circuit-select");
+      for (const optionCircuit of options) {
+        const option = el("option", null, optionCircuit.name);
+        option.value = String(optionCircuit.id);
+        if (Number(optionCircuit.id) === Number(item.circuit_id)) option.selected = true;
+        select.append(option);
+      }
+      select.addEventListener("change", () => {
+        item.circuit_id = Number(select.value);
+        refresh();
+      });
+      line.append(select);
+    }
+    li.append(line);
+
     const remove = el("button", "unplug", "✕");
     remove.type = "button";
     remove.title = t("title.remove");
@@ -1242,6 +1453,139 @@ function renderPlugged() {
     li.append(remove);
     list.append(li);
   });
+}
+
+/* ------------------------------------------------------------------ circuit management */
+
+function openCircuitForm(circuit) {
+  state.circuitEditingId = circuit ? Number(circuit.id) : null;
+  $("circuitForm").hidden = false;
+  $("circName").value = circuit ? circuit.name : "";
+  $("circAmps").value = circuit ? String(circuit.amps) : "15";
+  $("circVolts").value = circuit ? String(circuit.voltage) : String(circuitVolts());
+  $("circMain").checked = circuit ? Boolean(circuit.is_main) : false;
+  $("circuitMsg").textContent = "";
+  $("circuitSave").textContent = circuit ? t("circuit.update") : t("circuit.save");
+  $("circName").focus();
+}
+
+function closeCircuitForm() {
+  state.circuitEditingId = null;
+  $("circuitForm").hidden = true;
+  $("circuitForm").reset();
+  $("circuitMsg").textContent = "";
+  $("circuitSave").textContent = t("circuit.save");
+}
+
+function readCircuitInputs() {
+  const name = $("circName").value.trim();
+  if (!name) {
+    toast(t("err.circuitName"), true);
+    $("circName").focus();
+    return null;
+  }
+  const amps = parseNumber($("circAmps").value);
+  if (amps === null || amps <= 0 || amps > 1000) {
+    toast(t("err.circuitAmps"), true);
+    $("circAmps").focus();
+    return null;
+  }
+  const voltage = parseNumber($("circVolts").value);
+  if (voltage === null || voltage <= 0 || voltage > 1000) {
+    toast(t("err.circuitVolts"), true);
+    $("circVolts").focus();
+    return null;
+  }
+  return { name, amps, voltage, is_main: Boolean($("circMain").checked) };
+}
+
+/** Guest mode: apply a circuit add/edit to the browser-local list. */
+function applyGuestCircuitChange(editing, payload) {
+  const circuits = state.circuits.map((c) => ({ ...c }));
+  if (editing) {
+    const target = circuits.find((c) => Number(c.id) === Number(editing));
+    if (!target) throw new Error(t("err.circuitName"));
+    const inUse = state.items.some((item) => Number(item.circuit_id) === Number(editing));
+    if (inUse && payload.is_main) throw new Error(t("err.circuitMainInUse"));
+    if (inUse && Math.abs(Number(target.voltage) - Number(payload.voltage)) > 0.01) {
+      throw new Error(t("err.circuitVoltageInUse"));
+    }
+    Object.assign(target, {
+      name: payload.name,
+      amps: payload.amps,
+      voltage: payload.voltage,
+      is_main: payload.is_main,
+      max_watts: payload.amps * payload.voltage,
+    });
+    if (payload.is_main) {
+      for (const other of circuits) if (Number(other.id) !== Number(editing)) other.is_main = false;
+    }
+  } else {
+    const nextId = circuits.reduce((max, c) => Math.max(max, Number(c.id) || 0), 0) + 1;
+    if (payload.is_main) for (const other of circuits) other.is_main = false;
+    circuits.push({
+      id: nextId,
+      name: payload.name,
+      amps: payload.amps,
+      voltage: payload.voltage,
+      is_main: payload.is_main,
+      max_watts: payload.amps * payload.voltage,
+    });
+  }
+  state.circuits = circuits;
+  writeGuestCircuits(circuits);
+}
+
+async function submitCircuitForm(event) {
+  event.preventDefault();
+  const payload = readCircuitInputs();
+  if (!payload) return;
+  const editing = state.circuitEditingId;
+  try {
+    if (authToken) {
+      if (editing) {
+        await api(`/household/circuits/${editing}`, { method: "PUT", body: payload });
+      } else {
+        await api("/household/circuits", { method: "POST", body: payload });
+      }
+    } else {
+      applyGuestCircuitChange(editing, payload);
+    }
+    const keepId = editing || state.circuitId;
+    closeCircuitForm();
+    await loadCircuits();
+    const keep = selectableCircuits().find((c) => Number(c.id) === Number(keepId));
+    if (keep) applyCircuit(keep);
+    buildCircuitSelect();
+    toast(t(editing ? "circuit.updated" : "circuit.saved"));
+    refresh();
+  } catch (error) {
+    $("circuitMsg").textContent = error.message;
+    toast(error.message, true);
+  }
+}
+
+async function deleteSelectedCircuit() {
+  const circuit = selectedCircuit();
+  if (!circuit) return;
+  try {
+    if (authToken) {
+      await api(`/household/circuits/${circuit.id}`, { method: "DELETE" });
+    } else {
+      if (state.items.some((item) => Number(item.circuit_id) === Number(circuit.id))) {
+        throw new Error(t("err.circuitHasAppliances"));
+      }
+      state.circuits = state.circuits.filter((c) => Number(c.id) !== Number(circuit.id));
+      writeGuestCircuits(state.circuits);
+    }
+    closeCircuitForm();
+    await loadCircuits();
+    buildCircuitSelect();
+    toast(t("circuit.deleted"));
+    refresh();
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 /* -------------------------------------------------------------------- events */
@@ -1260,34 +1604,26 @@ function bindEvents() {
     refresh();
   });
   $("circuit").addEventListener("change", (event) => {
-    const chosen = state.circuits.find((c) => circuitKey(c) === event.target.value);
+    const chosen = selectableCircuits().find((c) => String(c.id) === event.target.value);
     if (!chosen) return;
-    const blocking = state.items.filter((item) => voltageDiffers(item.voltage, chosen.voltage));
-    if (blocking.length) {
-      const names = blocking.slice(0, 3).map((item) => displayName(item.name)).join(", ");
-      toast(t("err.voltageCircuit", { circuit: chosen.voltage, names }), true);
-      if (state.circuitKey) event.target.value = state.circuitKey;
-      return;
-    }
     applyCircuit(chosen);
-    $("ampsLimit").value = String(state.limitAmps);
     const voltsField = $("cVolts");
     if (voltsField) voltsField.value = String(state.circuitVoltage || 110);
-    writeCircuitSettings();
     refresh();
-  });
-  $("ampsLimit").addEventListener("change", (event) => {
-    const value = Number(event.target.value);
-    if (value > 0) {
-      state.limitAmps = value;
-      writeCircuitSettings();
-      refresh();
-    }
   });
   $("margin").addEventListener("change", (event) => {
     state.margin = Number(event.target.value);
     refresh();
   });
+
+  $("circuitAddToggle").addEventListener("click", () => openCircuitForm(null));
+  $("circuitEdit").addEventListener("click", () => {
+    const circuit = selectedCircuit();
+    if (circuit) openCircuitForm(circuit);
+  });
+  $("circuitDelete").addEventListener("click", deleteSelectedCircuit);
+  $("circuitCancel").addEventListener("click", closeCircuitForm);
+  $("circuitForm").addEventListener("submit", submitCircuitForm);
 
   $("saveAll").addEventListener("click", saveAll);
   $("reload").addEventListener("click", () => loadSaved().catch((e) => toast(e.message, true)));
@@ -1310,6 +1646,10 @@ function bindEvents() {
     if (!name) {
       toast(t("err.name"), true);
       $("cName").focus();
+      return;
+    }
+    if (!state.circuitId) {
+      toast(t("err.noCircuit"), true);
       return;
     }
 
@@ -1352,6 +1692,7 @@ function bindEvents() {
       days_per_month: days,
       quantity: qty,
       voltage: volts,
+      circuit_id: state.circuitId,
       savedId: null,
     };
     state.items.push(item);

@@ -56,6 +56,7 @@ LEGACY_LAYOUT: dict[str, str] = {
     "quantity": "quantity",
     "voltage": None,             # absent
     "power_factor": None,        # absent
+    "circuit_id": None,          # absent
 }
 
 # Columns probed to work out which layout a project uses.
@@ -157,6 +158,7 @@ class SupabaseStore:
         params: Iterable[tuple[str, str]] | None = None,
         body: Any = None,
         prefer: str | None = None,
+        endpoint: str | None = None,
     ) -> Any:
         """One PostgREST call. Raises ``StoreError`` with the server's own message."""
 
@@ -168,7 +170,7 @@ class SupabaseStore:
             client = self._client()
             response = client.request(
                 method,
-                self._endpoint(),
+                endpoint or self._endpoint(),
                 params=list(params or []),
                 json=body,
                 headers=headers,
@@ -303,7 +305,7 @@ class SupabaseStore:
                 out[field] = 0.0
             if out.get(field) is not None:
                 out[field] = float(out[field])
-        for field in ("days_per_month", "quantity"):
+        for field in ("days_per_month", "quantity", "circuit_id"):
             if out.get(field) is not None:
                 out[field] = int(out[field])
         return out
@@ -422,3 +424,110 @@ class SupabaseStore:
 
     def clear(self) -> None:
         self._request("DELETE", params=self._delete_scope(), prefer="return=minimal")
+
+    # --- circuits ----------------------------------------------------------
+    def _circuits_endpoint(self) -> str:
+        return f"{self.base}/circuits"
+
+    @staticmethod
+    def _circuit_from_row(row: dict[str, Any]) -> dict[str, Any]:
+        out = dict(row)
+        if out.get("amps") is not None:
+            out["amps"] = float(out["amps"])
+        if out.get("voltage") is not None:
+            out["voltage"] = float(out["voltage"])
+        out["is_main"] = bool(out.get("is_main"))
+        return out
+
+    def list_circuits(self) -> list[dict[str, Any]]:
+        rows = self._request(
+            "GET",
+            params=[*self._scope(), ("select", "*"), ("order", "id.asc")],
+            endpoint=self._circuits_endpoint(),
+        )
+        return [self._circuit_from_row(row) for row in (rows or [])]
+
+    def get_circuit(self, circuit_id: int) -> dict[str, Any] | None:
+        rows = self._request(
+            "GET",
+            params=[*self._scope(), ("select", "*"), ("id", f"eq.{circuit_id}"), ("limit", "1")],
+            endpoint=self._circuits_endpoint(),
+        )
+        return self._circuit_from_row(rows[0]) if rows else None
+
+    def add_circuit(self, circuit: dict[str, Any]) -> dict[str, Any]:
+        from .store import normalise_circuit
+
+        row = normalise_circuit(circuit)
+        if row["is_main"]:
+            self._request(
+                "PATCH",
+                params=[*self._scope(), ("is_main", "eq.true")],
+                body={"is_main": False},
+                prefer="return=minimal",
+                endpoint=self._circuits_endpoint(),
+            )
+        payload = {
+            "name": row["name"],
+            "amps": row["amps"],
+            "voltage": row["voltage"],
+            "is_main": bool(row["is_main"]),
+        }
+        if self.household_id:
+            payload["household_id"] = self.household_id
+        rows = self._request(
+            "POST",
+            body=payload,
+            prefer="return=representation",
+            endpoint=self._circuits_endpoint(),
+        )
+        if not rows:
+            raise StoreError("Supabase accepted the insert but returned no circuit")
+        return self._circuit_from_row(rows[0])
+
+    def update_circuit(self, circuit_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+        from .store import normalise_circuit
+
+        existing = self.get_circuit(circuit_id)
+        if existing is None:
+            return None
+        merged = {**existing, **changes}
+        row = normalise_circuit(merged)
+        if row["is_main"]:
+            self._request(
+                "PATCH",
+                params=[*self._scope(), ("is_main", "eq.true"), ("id", f"neq.{circuit_id}")],
+                body={"is_main": False},
+                prefer="return=minimal",
+                endpoint=self._circuits_endpoint(),
+            )
+        rows = self._request(
+            "PATCH",
+            params=[*self._scope(), ("id", f"eq.{circuit_id}")],
+            body={
+                "name": row["name"],
+                "amps": row["amps"],
+                "voltage": row["voltage"],
+                "is_main": bool(row["is_main"]),
+            },
+            prefer="return=representation",
+            endpoint=self._circuits_endpoint(),
+        )
+        return self._circuit_from_row(rows[0]) if rows else None
+
+    def delete_circuit(self, circuit_id: int) -> bool:
+        rows = self._request(
+            "DELETE",
+            params=[*self._scope(), ("id", f"eq.{circuit_id}")],
+            prefer="return=representation",
+            endpoint=self._circuits_endpoint(),
+        )
+        return bool(rows)
+
+    def clear_circuits(self) -> None:
+        self._request(
+            "DELETE",
+            params=self._delete_scope(),
+            prefer="return=minimal",
+            endpoint=self._circuits_endpoint(),
+        )

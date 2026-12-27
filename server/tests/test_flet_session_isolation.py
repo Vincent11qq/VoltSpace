@@ -131,6 +131,9 @@ class TestClientSideRestore:
         class FakeApp:
             store = Store()
 
+            def rebuild(self):
+                pass
+
         asyncio.run(app_module._restore_session(FakeApp()))
         assert FakeApp.store.token == ""
 

@@ -14,12 +14,12 @@
 | 項目 | 值 |
 | --- | --- |
 | 版本 | `0.2.0` |
-| 測試 | **874 passed** |
-| API | **22 條路由**（21 個 JSON 端點 + 1 個網頁介面）|
+| 測試 | **909 passed** |
+| API | **27 條路由**（26 個 JSON 端點 + 1 個網頁介面）|
 | 介面 | 網頁版（中／英切換）、Flet 版（桌面視窗、網頁、手機同 Wi-Fi）|
 | 儲存 | 本機 SQLite（預設）或 Supabase（有設定就用）|
 | 帳號 | 註冊／登入；訪客資料只存在自己的瀏覽器 |
-| Python 比例 | **90%**（含測試與工具）、**79%**（只算產品程式碼）|
+| Python 比例 | **89%**（含測試與工具）、**78%**（只算產品程式碼）|
 
 ## 目錄
 
@@ -103,6 +103,7 @@ Windows 防火牆第一次會問（選「允許私人網路」）。
 | **用電量** | 家電瓦數 × 每日時數 × 每月天數（數量）|
 | **電費** | 依級距／時間電價／單一費率方案計算；夏月／非夏月判斷；支援兩期帳單 |
 | **負載檢查** | 「同時使用」的家電電流加總 vs 迴路容量（`WITHIN MARGIN` / `NEAR LIMIT` / `OVER LIMIT`，**不宣稱安全**）|
+| **多迴路** | 新增／編輯／刪除電路（名稱、安培、電壓）並把家電分配到各電路；每條電路各自檢查，全屋總瓦數可和選用的總開關比較；舊家電會依電壓自動歸到預設電路 |
 | **節電建議** | 10 條規則式建議（中英雙語，附預估節省金額）|
 | **產品建議** | 依家電分類從 Supabase `products` 表找更省電的機型 |
 | **情境模擬** | 改時數／換機種，比較前後差異；**不改動已儲存的資料** |
@@ -122,7 +123,7 @@ VoltSpace/
 ├── README.md
 ├── server/                      ← 伺服器：API、計算、儲存、測試
 │   ├── app/
-│   │   ├── main.py              22 條路由
+│   │   ├── main.py              27 條路由
 │   │   ├── accounts.py          帳號、密碼雜湊、token
 │   │   ├── storage.py           依環境變數挑 SQLite / Supabase
 │   │   ├── store.py             SQLite 儲存（含 household 隔離）
@@ -130,8 +131,9 @@ VoltSpace/
 │   │   ├── data/                tariffs.json、appliances.json
 │   │   ├── calculators/         用電量、電費、負載
 │   │   └── services/            建議、模擬
-│   ├── db/schema.sql            Supabase schema
-│   ├── tests/                   41 個檔案（40 個測試檔＋conftest.py）、874 個測試
+│   ├── db/schema.sql            Supabase schema（含 circuits 表）
+│   ├── db/add-circuits.sql      既有 Supabase 專案加電路（一次性）
+│   ├── tests/                   42 個檔案（41 個測試檔＋conftest.py）、909 個測試
 │   ├── tools/                   檢查與匯出工具
 │   ├── docs/                    integration.md、supabase.md、openapi.json、examples/
 │   └── start.py                 啟動器
@@ -139,7 +141,7 @@ VoltSpace/
 │   ├── web/                     網頁版（HTML/CSS/JS）
 │   └── desktop/app.py           Flet 版
 ├── docs/                        deploy.md、server-status.md
-└── Supabase/member-b-latest/    帳號、例外日、建議、產品等 SQL
+└── Supabase/member-b-latest/    帳號、例外日、電路、建議、產品等 SQL
 ```
 
 ---
@@ -177,8 +179,9 @@ VoltSpace/
 1. `server/db/schema.sql`
 2. `Supabase/member-b-latest/accounts.sql`（帳號表）
 3. `Supabase/member-b-latest/add-exception-days.sql`（`extra_hours`、`overrides` 欄位）
-4. `Supabase/member-b-latest/recommendations.sql`（產品建議紀錄）
-5. `Supabase/member-b-latest/products.sql`（產品型錄；`seed-products.sql` 為選用示範資料）
+4. `Supabase/member-b-latest/add-circuits.sql`（`circuits` 表、`appliances.circuit_id`；既有專案必跑）
+5. `Supabase/member-b-latest/recommendations.sql`（產品建議紀錄）
+6. `Supabase/member-b-latest/products.sql`（產品型錄；`seed-products.sql` 為選用示範資料）
 
 設定完成後開 `/health`，`"storage"` 應為 `supabase`；若顯示 `local-sqlite` 代表退回本機了。
 
@@ -272,6 +275,7 @@ monthly_hours = hours_per_day × (days_per_month − 例外天數)
 | POST | `/calculate/consumption` | 用電量（每日、每月、每台明細）|
 | POST | `/calculate/cost` | 電費（級距計算、有效費率、每級明細）|
 | POST | `/calculate/load` | 電流與負載估算（不宣稱安全）|
+| POST | `/calculate/loads` | 多電路負載：每條電路各自檢查＋全屋總瓦數（可選總開關）|
 | POST | `/recommendations` | 規則式節電建議（中英雙語）|
 | POST | `/simulate` | 情境模擬（不改儲存資料）|
 | POST | `/auth/register` | 註冊（email + 密碼）→ token、household_id |
@@ -283,6 +287,10 @@ monthly_hours = hours_per_day × (days_per_month − 例外天數)
 | DELETE | `/household/appliances/{id}` | 刪除 |
 | PUT | `/household/appliances` | 整批覆蓋 |
 | POST | `/household/dashboard` | 一次取得用電量、電費、負載、建議 |
+| GET | `/household/circuits` | 這戶的電路（第一次會自動建立預設電路）|
+| POST | `/household/circuits` | 新增電路（名稱、安培、電壓；可設為總開關）|
+| PUT | `/household/circuits/{id}` | 修改電路（有家電時不可改電壓或改為總開關）|
+| DELETE | `/household/circuits/{id}` | 刪除電路（有家電時拒絕）|
 | POST | `/product-recommendations` | 依用電量推薦產品；回應含 `rate_per_kwh`、`saved` |
 | GET | `/household/product-recommendations` | 讀回已存進 `recommendations` 表的建議 |
 | GET | `/appliances/presets` | 家電庫（12 種）、迴路、預設值 |
@@ -339,7 +347,7 @@ curl -s http://127.0.0.1:8000/calculate/cost \
 
 ```bash
 cd server
-python -m pytest                      # 874 passed
+python -m pytest                      # 909 passed
 python tools/check_web_ui.py          # 網頁版靜態檢查
 python tools/check_web_i18n.py        # 中英字串一致
 python tools/check_docs_numbers.py    # 文件數字對得上程式
@@ -407,6 +415,7 @@ python tools/lint_unused.py           # 未使用 import
 | Flet 畫面是舊的 | 關掉分頁重開（Flutter 客戶端會被快取）|
 | 部署後 `/health` 顯示 `local-sqlite` | Supabase URL/KEY 沒設好或連不上；檢查 Render 環境變數與 Supabase 專案狀態 |
 | 例外日存不進去（`extra_hours` 欄位錯誤）| 在 Supabase 跑 `add-exception-days.sql` 並 `notify pgrst, 'reload schema'` |
+| 電路存不進去（`circuits` 表不存在或 `circuit_id` 欄位錯誤）| 在 Supabase 跑 `add-circuits.sql`；重新整理一次頁面，後端會自動建立預設電路 |
 
 ---
 

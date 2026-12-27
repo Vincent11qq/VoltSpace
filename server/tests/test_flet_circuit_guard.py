@@ -1,9 +1,8 @@
-"""The circuit voltage cannot be changed under existing appliances of another voltage.
+"""Flet: user-defined circuits (add / edit / main switch / delete) and guest persistence.
 
-Found hole: set the circuit to 220 V, add the 220 V air conditioner, then set the circuit back
-to 110 V — the AC stayed, so the load check was mixing voltages again. Settings now refuses
-that change; the breaker/voltage choice is also remembered per browser so a restart does not
-silently reset a 220 V household to 110 V.
+Circuits replaced the old Settings -> Breaker / Voltage pair. A circuit's voltage cannot be
+changed while appliances are still on it, a circuit in use cannot be deleted or turned into
+the main switch, amp-only edits always work, and old guest items are migrated by voltage.
 """
 
 from __future__ import annotations
@@ -29,6 +28,11 @@ PRESET_ROWS = [
     {"key": "refrigerator", "name_en": "Refrigerator", "name_zh": "冰箱",
      "power_watts": 130, "hours_per_day": 24, "voltage": 110.0},
 ]
+
+ROOM = {"id": 1, "name": "Room", "amps": 15.0, "voltage": 110.0,
+        "is_main": False, "max_watts": 1650.0}
+AC_CIRCUIT = {"id": 2, "name": "AC", "amps": 15.0, "voltage": 220.0,
+              "is_main": False, "max_watts": 3300.0}
 
 
 class FakePage:
@@ -99,77 +103,169 @@ def find_button(app, label):
     return None
 
 
+def find_switch(app):
+    for node in walk(app.holder.content):
+        if isinstance(node, ft.Switch):
+            return node
+    return None
+
+
+def find_clickable(app, label):
+    """The circuit row (a clickable container) whose text contains ``label``."""
+
+    for node in walk(app.holder.content):
+        if isinstance(node, ft.Container) and node.on_click is not None and label in texts(node):
+            return node
+    return None
+
+
+def fake_backend(path, *, method="GET", payload=None, timeout=25, token=None):
+    if path == "/appliances/presets":
+        return {"presets": PRESET_ROWS, "circuits": [],
+                "default_circuit_amps": 15, "default_voltage": 110}
+    if path == "/tariffs":
+        return {"plans": [], "default_plan_id": "tw_residential_tiered"}
+    if path == "/household/dashboard":
+        return {"bill": {"total_amount": 100.0, "season_label_en": "Summer"},
+                "consumption": {"total_monthly_kwh": 40.0,
+                                "appliances": [{"monthly_kwh": 40.0}]},
+                "summary": {"effective_rate_per_kwh": 2.5},
+                "recommendations": {"recommendations": []}}
+    if path == "/calculate/loads":
+        return {"circuits": [
+            {"circuit_id": 1, "name": "Room", "amps": 15.0, "voltage": 110.0,
+             "is_main": False, "appliance_count": 0, "total_power_watts": 0.0,
+             "limit_watts": 1650.0, "usage_percent_of_limit": 0.0,
+             "verdict": "safe", "severity": "ok"},
+        ], "whole_house": {
+            "appliance_count": 0, "circuit_count": 1, "total_power_watts": 0.0,
+            "unassigned_appliance_count": 0, "main": None}}
+    if path == "/product-recommendations":
+        return {"recommendations": []}
+    if path == "/household/appliances":
+        return {"appliances": []}
+    raise AssertionError(f"unexpected request {method} {path}")
+
+
 @pytest.fixture()
 def store(monkeypatch, tmp_path):
-    def fake_request(path, *, method="GET", payload=None, timeout=25, token=None):
-        if path == "/appliances/presets":
-            return {"presets": PRESET_ROWS, "circuits": [],
-                    "default_circuit_amps": 15, "default_voltage": 110}
-        if path == "/tariffs":
-            return {"plans": [], "default_plan_id": "tw_residential_tiered"}
-        if path == "/household/appliances":
-            return {"appliances": []}
-        if path == "/household/dashboard":
-            return {"bill": {"total_amount": 100.0, "season_label_en": "Summer"},
-                    "consumption": {"total_monthly_kwh": 40.0,
-                                    "appliances": [{"monthly_kwh": 40.0}]},
-                    "summary": {"effective_rate_per_kwh": 2.5},
-                    "recommendations": {"recommendations": []}}
-        if path == "/calculate/load":
-            return {"verdict": "no_limit", "total_power_watts": 0.0, "limit_watts": None}
-        raise AssertionError(f"unexpected request {method} {path}")
-
-    monkeypatch.setattr(app_module, "request", fake_request)
+    monkeypatch.setattr(app_module, "request", fake_backend)
     monkeypatch.setattr(app_module, "PREFS_FILE", str(tmp_path / "prefs.json"))
     monkeypatch.setattr(app_module, "_persist_guest", lambda s: None)
-    return app_module.Store(prefs_path=str(tmp_path / "prefs.json"))
+    monkeypatch.setitem(app_module.CLIENT, "prefs", None)
+    monkeypatch.setitem(app_module.CLIENT, "page", None)
+    built = app_module.Store(prefs_path=str(tmp_path / "prefs.json"))
+    built.st["circuits"] = [dict(ROOM), dict(AC_CIRCUIT)]
+    return built
 
 
-def air_conditioner():
-    return {"id": 1, "name": "Air conditioner", "icon": "air_conditioner", "watts": 900,
-            "hours": 6, "days": 30, "voltage": 220.0, "on": True, "kwh": 0.0}
+def open_circuits(store):
+    app = app_module.App(FakePage(), store=store)
+    app.go("circuits")
+    return app
 
 
-class TestSettingsVoltageGuard:
-    def test_changing_to_110_with_a_220v_appliance_is_refused(self, store):
-        store.st["appliances"] = [air_conditioner()]
-        store.st["volts"] = 220.0
+def fan_on_room():
+    return {"id": 1, "name": "Fan", "icon": "electric_fan", "watts": 50, "hours": 8,
+            "days": 30, "voltage": 110.0, "circuit_id": 1, "on": True, "kwh": 0.0}
+
+
+class TestCircuitScreen:
+    def test_the_circuits_button_is_on_settings_and_the_old_fields_are_gone(self, store):
         app = app_module.App(FakePage(), store=store)
         app.go("settings")
+        assert find_field(app, "Voltage (V)") is None
+        assert find_field(app, "Breaker (A)") is None
+        assert find_button(app, "Circuits") is not None
 
-        find_field(app, "Voltage (V)").value = "110"
-        find_button(app, "Save settings").on_tap(None)
+    def test_the_screen_lists_the_circuits(self, store):
+        app = open_circuits(store)
+        body = texts(app.holder.content)
+        assert any("Room" in text for text in body)
+        assert any("AC" in text for text in body)
+        assert "Whole house:" in " ".join(body)
 
-        assert store.st["volts"] == 220.0, "the circuit voltage was changed under a 220 V appliance"
-        assert any("Can't change" in text for text in texts(app.holder.content)), \
-            "the user was not told why"
-
-    def test_changing_the_breaker_amps_alone_still_works(self, store):
-        store.st["appliances"] = [air_conditioner()]
-        store.st["volts"] = 220.0
-        app = app_module.App(FakePage(), store=store)
-        app.go("settings")
-
-        find_field(app, "Breaker (A)").value = "20"
-        find_button(app, "Save settings").on_tap(None)
-
-        assert store.st["amps"] == 20.0
-        assert store.st["volts"] == 220.0
-
-    def test_changing_the_voltage_without_mismatched_appliances_is_allowed(self, store):
-        store.st["volts"] = 110.0
-        app = app_module.App(FakePage(), store=store)
-        app.go("settings")
+    def test_changing_the_voltage_with_an_appliance_on_it_is_refused(self, store):
+        store.st["appliances"] = [fan_on_room()]
+        app = open_circuits(store)
+        find_clickable(app, "Room").on_click(None)
+        assert find_field(app, "Circuit name").value == "Room"
 
         find_field(app, "Voltage (V)").value = "220"
-        find_button(app, "Save settings").on_tap(None)
+        find_button(app, "Save circuit").on_tap(None)
 
-        assert store.st["volts"] == 220.0
-        assert any("Saved" in text for text in texts(app.holder.content))
+        assert store.st["circuits"][0]["voltage"] == 110.0
+        assert any("voltage cannot change" in text for text in texts(app.holder.content)), \
+            "the user was not told why"
+
+    def test_changing_the_breaker_amps_alone_still_works(self, store, monkeypatch):
+        store.st["appliances"] = [fan_on_room()]
+        app = open_circuits(store)
+        find_clickable(app, "Room").on_click(None)
+        find_field(app, "Breaker (A)").value = "20"
+        find_button(app, "Save circuit").on_tap(None)
+
+        assert store.st["circuits"][0]["amps"] == 20.0
+        assert store.st["circuits"][0]["voltage"] == 110.0
+
+    def test_a_circuit_with_appliances_cannot_become_the_main_switch(self, store):
+        store.st["appliances"] = [fan_on_room()]
+        app = open_circuits(store)
+        find_clickable(app, "Room").on_click(None)
+        find_switch(app).value = True
+        find_button(app, "Save circuit").on_tap(None)
+
+        assert not store.st["circuits"][0]["is_main"]
+        assert any("cannot become the main switch" in text for text in texts(app.holder.content))
+
+    def test_adding_a_circuit(self, store):
+        app = open_circuits(store)
+        find_field(app, "Circuit name").value = "Kitchen"
+        find_field(app, "Breaker (A)").value = "20"
+        find_field(app, "Voltage (V)").value = "220"
+        find_button(app, "Save circuit").on_tap(None)
+
+        added = [c for c in store.st["circuits"] if c["name"] == "Kitchen"]
+        assert len(added) == 1
+        assert added[0]["amps"] == 20.0 and added[0]["voltage"] == 220.0
+        assert any("Kitchen" in text for text in texts(app.holder.content))
+
+    def test_only_one_main_switch_exists(self, store):
+        app = open_circuits(store)
+        find_field(app, "Circuit name").value = "Main A"
+        find_field(app, "Breaker (A)").value = "50"
+        find_switch(app).value = True
+        find_button(app, "Save circuit").on_tap(None)
+        first = next(c for c in store.st["circuits"] if c.get("is_main"))
+        assert first["name"] == "Main A"
+
+        # Add new -> another main switch
+        find_field(app, "Circuit name").value = "Main B"
+        find_field(app, "Breaker (A)").value = "60"
+        find_switch(app).value = True
+        find_button(app, "Save circuit").on_tap(None)
+
+        mains = [c for c in store.st["circuits"] if c.get("is_main")]
+        assert [c["name"] for c in mains] == ["Main B"]
+
+    def test_a_circuit_used_by_an_appliance_cannot_be_deleted(self, store):
+        store.st["appliances"] = [fan_on_room()]
+        app = open_circuits(store)
+        find_clickable(app, "Room").on_click(None)
+        find_button(app, "Delete selected circuit").on_tap(None)
+
+        assert any(c["id"] == 1 for c in store.st["circuits"])
+        assert any("still on this circuit" in text for text in texts(app.holder.content))
+
+    def test_an_unused_circuit_can_be_deleted(self, store):
+        app = open_circuits(store)
+        find_clickable(app, "Room").on_click(None)
+        find_button(app, "Delete selected circuit").on_tap(None)
+        assert [c["name"] for c in store.st["circuits"]] == ["AC"]
 
 
-class TestCircuitIsRemembered:
-    def test_the_choice_is_written_to_the_browser(self, monkeypatch):
+class TestGuestCircuits:
+    def test_guest_circuits_are_written_to_the_browser(self, monkeypatch):
         class Page:
             def run_task(self, handler, *args, **kwargs):
                 self.task = handler
@@ -178,34 +274,125 @@ class TestCircuitIsRemembered:
         prefs = FakePrefs()
         monkeypatch.setitem(app_module.CLIENT, "prefs", prefs)
         monkeypatch.setitem(app_module.CLIENT, "page", page)
+        stub = type("S", (), {"st": {"appliances": [], "circuits": [dict(ROOM)]}})()
 
-        store = type("S", (), {"st": {"amps": 20.0, "volts": 220.0}})()
-        app_module._persist_circuit(store)
+        app_module._persist_guest_circuits(stub)
         asyncio.run(page.task())
 
-        saved = json.loads(prefs.data[app_module.CIRCUIT_KEY])
-        assert saved == {"amps": 20.0, "volts": 220.0}
+        saved = json.loads(prefs.data[app_module.GUEST_CIRCUITS_KEY])
+        assert saved[0]["name"] == "Room"
 
-    def test_a_saved_circuit_is_restored_before_the_household(self, monkeypatch):
-        prefs = FakePrefs({app_module.CIRCUIT_KEY: json.dumps({"amps": 20.0, "volts": 220.0})})
+    def test_old_guest_items_get_default_circuits_per_voltage(self):
+        items = [
+            {"id": 1, "name": "AC", "voltage": 220.0},
+            {"id": 2, "name": "PC", "voltage": 110.0},
+        ]
+        items, circuits = app_module.ensure_guest_circuits(items, [])
+        assert sorted(c["voltage"] for c in circuits) == [110.0, 220.0]
+        assert all(c["amps"] == 15.0 and not c["is_main"] for c in circuits)
+        by_voltage = {c["voltage"]: c["id"] for c in circuits}
+        assert items[0]["circuit_id"] == by_voltage[220.0]
+        assert items[1]["circuit_id"] == by_voltage[110.0]
+
+    def test_a_guest_without_data_gets_one_default_circuit(self):
+        items, circuits = app_module.ensure_guest_circuits([], [])
+        assert len(circuits) == 1
+        assert circuits[0]["voltage"] == 110.0 and circuits[0]["amps"] == 15.0
+
+    def test_an_old_guest_item_keeps_its_voltage_and_gets_a_circuit(self):
+        items = [{"id": 1, "name": "AC", "voltage": 220.0, "circuit_id": None}]
+        items, circuits = app_module.ensure_guest_circuits(items, [])
+        assert len(circuits) == 1
+        assert circuits[0]["voltage"] == 220.0
+        assert items[0]["circuit_id"] == circuits[0]["id"]
+
+    def test_the_legacy_circuit_setting_is_no_longer_used(self, monkeypatch):
+        prefs = FakePrefs({
+            app_module.TOKEN_KEY: "",
+            "voltspace.circuit.v1": json.dumps({"amps": 20.0, "volts": 220.0}),
+        })
         monkeypatch.setitem(app_module.CLIENT, "prefs", prefs)
-
-        calls = []
+        monkeypatch.setitem(app_module.CLIENT, "page", None)
 
         class Store:
             token = ""
-            st = {"amps": 15.0, "volts": 110.0, "appliances": []}
-
-            def reload(self):
-                calls.append("reload")
+            st = {"amps": 15.0, "volts": 110.0, "appliances": [], "circuits": []}
 
         class FakeApp:
             store = Store()
 
             def rebuild(self):
-                calls.append("rebuild")
+                pass
 
         asyncio.run(app_module._restore_session(FakeApp()))
-        assert FakeApp.store.st["amps"] == 20.0
-        assert FakeApp.store.st["volts"] == 220.0
-        assert "reload" in calls
+        assert FakeApp.store.st["amps"] == 15.0
+        assert FakeApp.store.st["volts"] == 110.0
+        assert not hasattr(app_module, "CIRCUIT_KEY"), "the old settings key should be gone"
+
+
+class TestSignedInCircuits:
+    def test_reload_loads_circuits_and_appliance_circuit_ids(self, monkeypatch, tmp_path):
+        def fake_request(path, **kwargs):
+            if path == "/appliances/presets":
+                return {"presets": PRESET_ROWS, "circuits": [],
+                        "default_circuit_amps": 15, "default_voltage": 110}
+            if path == "/tariffs":
+                return {"plans": [], "default_plan_id": "tw_residential_tiered"}
+            if path == "/household/circuits":
+                return {"count": 2, "circuits": [dict(ROOM), dict(AC_CIRCUIT)]}
+            if path == "/household/appliances":
+                return {"appliances": [{
+                    "id": 1, "name": "Air conditioner", "power_watts": 900,
+                    "hours_per_day": 6, "days_per_month": 30,
+                    "voltage": 220.0, "circuit_id": 2}]}
+            if path == "/household/dashboard":
+                return {"bill": {"total_amount": 100.0, "season_label_en": "Summer"},
+                        "consumption": {"total_monthly_kwh": 40.0,
+                                        "appliances": [{"monthly_kwh": 40.0}]},
+                        "summary": {"effective_rate_per_kwh": 2.5},
+                        "recommendations": {"recommendations": []}}
+            if path == "/calculate/loads":
+                return {"circuits": [], "whole_house": {
+                    "appliance_count": 1, "circuit_count": 0, "total_power_watts": 900.0,
+                    "unassigned_appliance_count": 1, "main": None}}
+            raise AssertionError(f"unexpected {path}")
+
+        monkeypatch.setattr(app_module, "request", fake_request)
+        built = app_module.Store(
+            prefs_path=str(tmp_path / "prefs.json"), token="test-token"
+        )
+        assert [c["id"] for c in built.st["circuits"]] == [1, 2]
+        assert built.st["appliances"][0]["circuit_id"] == 2
+
+    def test_adding_a_circuit_calls_the_api_and_reloads(self, monkeypatch, tmp_path):
+        calls = []
+
+        def fake_request(path, *, method="GET", payload=None, timeout=25, token=None):
+            calls.append((method, path))
+            if path == "/appliances/presets":
+                return {"presets": PRESET_ROWS, "circuits": [],
+                        "default_circuit_amps": 15, "default_voltage": 110}
+            if path == "/tariffs":
+                return {"plans": [], "default_plan_id": "tw_residential_tiered"}
+            if path == "/household/circuits" and method == "GET":
+                return {"count": 1, "circuits": [dict(ROOM)]}
+            if path == "/household/circuits" and method == "POST":
+                assert payload == {"name": "Kitchen", "amps": 20.0, "voltage": 220.0,
+                                   "is_main": False}
+                return {"id": 2, "name": "Kitchen", "amps": 20.0, "voltage": 220.0,
+                        "is_main": False, "max_watts": 4400.0}
+            if path == "/household/appliances":
+                return {"appliances": []}
+            raise AssertionError(f"unexpected request {method} {path}")
+
+        monkeypatch.setattr(app_module, "request", fake_request)
+        built = app_module.Store(prefs_path=str(tmp_path / "prefs.json"), token="test-token")
+        app = app_module.App(FakePage(), store=built)
+        app.go("circuits")
+        find_field(app, "Circuit name").value = "Kitchen"
+        find_field(app, "Breaker (A)").value = "20"
+        find_field(app, "Voltage (V)").value = "220"
+        find_button(app, "Save circuit").on_tap(None)
+
+        assert ("POST", "/household/circuits") in calls
+        assert ("GET", "/household/circuits") in calls

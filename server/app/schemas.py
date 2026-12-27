@@ -115,6 +115,14 @@ class ApplianceIn(BaseModel):
     hours_per_day: HoursPerDay
     days_per_month: DaysPerMonth = 30
     quantity: Quantity = 1
+    circuit_id: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "這台家電接在哪條電路上（/household/circuits 的 id）。有指定時，"
+            "電壓未填會自動採用該電路的電壓；填了不同電壓會被拒絕。"
+        ),
+    )
     voltage: Voltage | None = Field(
         default=None,
         description=(
@@ -719,11 +727,13 @@ class SavedAppliance(BaseModel):
     quantity: int = 1
     voltage: float | None = None
     power_factor: float | None = None
+    circuit_id: int | None = None
     extra_hours: float = 0.0
     overrides: list[DayOverride] = Field(default_factory=list)
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> "SavedAppliance":
+        circuit_id = row.get("circuit_id")
         return cls(
             id=int(row["id"]),
             name=row["name"],
@@ -733,6 +743,7 @@ class SavedAppliance(BaseModel):
             days_per_month=int(row["days_per_month"]),
             quantity=int(row["quantity"]),
             voltage=row.get("voltage"),
+            circuit_id=int(circuit_id) if circuit_id is not None else None,
             power_factor=row.get("power_factor"),
             extra_hours=float(row.get("extra_hours") or 0.0),
             overrides=_day_overrides(row.get("overrides")),
@@ -771,6 +782,7 @@ class ApplianceUpdateRequest(BaseModel):
     power_factor: float | None = Field(default=None, ge=0.1, le=1.0)
     extra_hours: float | None = Field(default=None, ge=0, le=744)
     overrides: list[DayOverride] | None = None
+    circuit_id: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _at_least_one_field(self) -> "ApplianceUpdateRequest":
@@ -787,6 +799,7 @@ class ApplianceUpdateRequest(BaseModel):
                 self.power_factor,
                 self.extra_hours,
                 self.overrides,
+                self.circuit_id,
             )
         ):
             raise ValueError("provide at least one field to update")
@@ -883,6 +896,140 @@ class PresetsResponse(BaseModel):
     default_plan_id: str
     reference_rate_per_kwh: float
     reference_season: str
+
+
+class CircuitIn(BaseModel):
+    """A circuit the user created (one breaker on the distribution board)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80, description="電路名稱，例如「房間插座」。",
+                      examples=["房間插座"])
+    amps: float = Field(gt=0, le=1000, description="斷路器安培數。", examples=[15])
+    voltage: Voltage = Field(description="這條電路的電壓（V）。", examples=[110])
+    is_main: bool = Field(
+        default=False,
+        description="是否為全戶總開關。總開關不分配家電，只用來和全屋總瓦數比較。",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _strip_circuit_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("name 不能是空白字串")
+        return stripped
+
+
+class CircuitUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    amps: float | None = Field(default=None, gt=0, le=1000)
+    voltage: Voltage | None = None
+    is_main: bool | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> "CircuitUpdateRequest":
+        if all(
+            value is None
+            for value in (self.name, self.amps, self.voltage, self.is_main)
+        ):
+            raise ValueError("provide at least one field to update")
+        return self
+
+
+class CircuitOut(BaseModel):
+    id: int
+    name: str
+    amps: float
+    voltage: float
+    is_main: bool = False
+    max_watts: float = Field(description="amps × voltage，給 UI 直接顯示。")
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> "CircuitOut":
+        amps = float(row["amps"])
+        voltage = float(row["voltage"])
+        return cls(
+            id=int(row["id"]),
+            name=row["name"],
+            amps=amps,
+            voltage=voltage,
+            is_main=bool(row.get("is_main")),
+            max_watts=round(amps * voltage, 2),
+        )
+
+
+class CircuitList(BaseModel):
+    count: int
+    circuits: list[CircuitOut]
+
+
+class LoadCircuitIn(BaseModel):
+    """One circuit inside a multi-circuit load request (does not need to be saved)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int | None = Field(default=None, ge=1)
+    name: str = Field(default="Circuit", max_length=80)
+    amps: float = Field(gt=0, le=1000)
+    voltage: Voltage
+    is_main: bool = False
+
+
+class MultiLoadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    circuits: list[LoadCircuitIn] = Field(default_factory=list, max_length=50)
+    appliances: list[ApplianceIn] = Field(default_factory=list, max_length=200)
+    safety_margin: float = Field(default=0.8, ge=0.1, le=1.0)
+    phases: Literal[1, 3] = Field(default=1)
+
+
+class CircuitLoadOut(BaseModel):
+    circuit_id: int | None = None
+    name: str
+    amps: float
+    voltage: float
+    is_main: bool = False
+    appliance_count: int
+    total_power_watts: float
+    total_apparent_power_va: float
+    estimated_total_current_amps: float
+    limit_amps: float
+    limit_watts: float | None = None
+    recommended_max_current_amps: float | None = None
+    usage_percent_of_limit: float | None = None
+    verdict: str
+    severity: str
+    appliance_names: list[str] = Field(default_factory=list)
+
+
+class WholeHouseMainOut(BaseModel):
+    circuit_id: int | None = None
+    name: str
+    amps: float
+    voltage: float
+    limit_watts: float
+    total_power_watts: float
+    usage_percent_of_limit: float
+    verdict: Literal["safe", "near_limit", "over_limit"]
+    severity: str
+
+
+class WholeHouseOut(BaseModel):
+    appliance_count: int
+    circuit_count: int
+    total_power_watts: float
+    unassigned_appliance_count: int
+    main: WholeHouseMainOut | None = None
+
+
+class MultiLoadResponse(BaseModel):
+    safety_margin: float
+    circuits: list[CircuitLoadOut]
+    whole_house: WholeHouseOut
 
 
 class ErrorResponse(BaseModel):

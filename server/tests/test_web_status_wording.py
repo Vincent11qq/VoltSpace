@@ -33,7 +33,8 @@ class TestNeutralLabels:
 
     def test_the_api_values_are_still_the_same(self):
         # the mapping keys stay unchanged; only the displayed text moved to i18n
-        assert "summary.load_verdict" in SOURCE
+        assert "function verdictLabel(verdict)" in SOURCE
+        assert "selected ? verdictLabel(selected.verdict)" in SOURCE
 
 
 class TestLabelsInBothLanguages:
@@ -47,4 +48,4 @@ class TestLabelsInBothLanguages:
             assert SOURCE.count(f'"{key}":') == 2, f"{key} must be defined in zh and en"
 
     def test_the_status_is_not_blank_in_either_language(self):
-        assert '}[summary.load_verdict] || "—";' in SOURCE
+        assert 'selected ? verdictLabel(selected.verdict) : t("verdict.noLimit")' in SOURCE

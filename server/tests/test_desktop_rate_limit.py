@@ -50,7 +50,22 @@ def fake_http(monkeypatch, tmp_path):
             "summary": {"effective_rate_per_kwh": 2.5},
             "recommendations": {"recommendations": []},
         },
-        "/calculate/load": {"verdict": "no_limit", "total_power_watts": 0.0, "limit_watts": None},
+        "/household/circuits": {"count": 1, "circuits": [
+            {"id": 1, "name": "Room", "amps": 15, "voltage": 110,
+             "is_main": False, "max_watts": 1650},
+        ]},
+        "/calculate/loads": {
+            "circuits": [
+                {"circuit_id": 1, "name": "Room", "amps": 15, "voltage": 110,
+                 "is_main": False, "appliance_count": 0, "total_power_watts": 0.0,
+                 "limit_watts": 1650.0, "usage_percent_of_limit": 0.0,
+                 "verdict": "safe", "severity": "ok"},
+            ],
+            "whole_house": {
+                "appliance_count": 0, "circuit_count": 1, "total_power_watts": 0.0,
+                "unassigned_appliance_count": 0, "main": None,
+            },
+        },
         "/product-recommendations": {"recommendations": []},
     })
 
